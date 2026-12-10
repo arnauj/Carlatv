@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::RwLock;
 use tower_http::{
     compression::CompressionLayer,
+    cors::CorsLayer,
     services::{ServeDir, ServeFile},
 };
 
@@ -171,15 +172,26 @@ async fn main() {
             "/p/{pid}/transcode",
             post(media::transcode_start).delete(media::transcode_stop),
         )
+        .route_layer(axum::middleware::from_fn_with_state(st.clone(), require_auth))
+        // Estas rutas no piden contraseña: sus URLs van firmadas (HMAC) o llevan
+        // un token aleatorio, y sólo las emite una petición ya autenticada.
+        // Así Safari puede reproducir HLS sin cabeceras ni cookies.
         .route("/hls/{token}/{file}", get(media::hls_file))
         .route("/img", get(media::image))
         .route("/proxy", get(media::proxy))
-        .route_layer(axum::middleware::from_fn_with_state(st.clone(), require_auth))
         .route("/health", get(health))
         .route("/login", post(login));
 
+    // La web puede estar alojada en otro dominio (GitHub Pages): permitimos
+    // CORS. La autenticación va por token (cabecera o ?k=), no por cookies.
+    let cors = CorsLayer::new()
+        .allow_origin(tower_http::cors::Any)
+        .allow_methods(tower_http::cors::Any)
+        .allow_headers(tower_http::cors::Any)
+        .expose_headers(tower_http::cors::Any);
+
     let app = Router::new()
-        .nest("/api", api.layer(CompressionLayer::new()))
+        .nest("/api", api.layer(CompressionLayer::new()).layer(cors))
         .fallback_service(spa)
         .with_state(st);
 
@@ -202,17 +214,33 @@ fn auth_token(st: &AppState) -> Option<String> {
         .map(|p| sign(&st.secret, &format!("auth:{p}")))
 }
 
-fn is_authed(st: &AppState, headers: &axum::http::HeaderMap) -> bool {
+fn is_authed(st: &AppState, headers: &axum::http::HeaderMap, query: Option<&str>) -> bool {
     let Some(expected) = auth_token(st) else {
         return true;
     };
-    headers
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::to_string);
+    let from_query = query.and_then(|q| {
+        q.split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == "k")
+            .map(|(_, v)| v.to_string())
+    });
+    let from_cookie = headers
         .get_all(axum::http::header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|c| c.trim().split_once('='))
-        .any(|(k, v)| k == AUTH_COOKIE && verify_eq(v, &expected))
+        .find(|(k, _)| *k == AUTH_COOKIE)
+        .map(|(_, v)| v.to_string());
+    [bearer, from_query, from_cookie]
+        .into_iter()
+        .flatten()
+        .any(|t| verify_eq(&t, &expected))
 }
 
 fn verify_eq(a: &str, b: &str) -> bool {
@@ -225,7 +253,7 @@ async fn require_auth(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    if is_authed(&st, req.headers()) {
+    if is_authed(&st, req.headers(), req.uri().query()) {
         next.run(req).await
     } else {
         AppError(StatusCode::UNAUTHORIZED, "auth".into()).into_response()
@@ -240,24 +268,28 @@ struct LoginReq {
 async fn login(State(st): State<Arc<AppState>>, Json(req): Json<LoginReq>) -> AppResult<axum::response::Response> {
     use axum::response::IntoResponse;
     let (Some(pass), Some(token)) = (st.app_password.as_ref(), auth_token(&st)) else {
-        return Ok(StatusCode::NO_CONTENT.into_response());
+        return Ok(Json(json!({ "token": null })).into_response());
     };
     if !verify_eq(&sign(&st.secret, &req.password), &sign(&st.secret, pass)) {
         tokio::time::sleep(Duration::from_millis(800)).await;
         return Err(AppError(StatusCode::UNAUTHORIZED, "Contraseña incorrecta".into()));
     }
     let cookie = format!("{AUTH_COOKIE}={token}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax");
-    Ok(([(axum::http::header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response())
+    Ok(([(axum::http::header::SET_COOKIE, cookie)], Json(json!({ "token": token }))).into_response())
 }
 
 // ---------- Handlers ----------
 
-async fn health(State(st): State<Arc<AppState>>, headers: axum::http::HeaderMap) -> Json<Value> {
+async fn health(
+    State(st): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+) -> Json<Value> {
     Json(json!({
         "ok": true,
         "ffmpeg": st.ffmpeg.is_some(),
         "auth_required": st.app_password.is_some(),
-        "authed": is_authed(&st, &headers),
+        "authed": is_authed(&st, &headers, uri.query()),
     }))
 }
 

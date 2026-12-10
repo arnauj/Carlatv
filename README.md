@@ -2,6 +2,8 @@
 
 Reproductor IPTV (Xtream Codes) como **aplicación web progresiva (PWA)** que se instala en iPhone, Android y escritorio.
 
+Se puede alojar en **GitHub Pages**, sin servidor. Si quieres reproducir `.mkv` en iPhone, puedes añadir un servidor opcional en Rust que hace el remux con ffmpeg.
+
 - **TV en vivo**, **Películas** y **Series**, cada una con sus categorías.
 - Carátulas, valoración, año, sinopsis, reparto, temporadas y episodios.
 - **Búsqueda** instantánea en toda la lista, sin importar tildes ni mayúsculas.
@@ -12,73 +14,88 @@ Reproductor IPTV (Xtream Codes) como **aplicación web progresiva (PWA)** que se
 
 ## Arquitectura
 
+La app funciona de **dos formas**, y elige sola la que corresponde:
+
 ```
-┌──────────────┐  HTTPS   ┌──────────────────────────┐   HTTP   ┌─────────────────┐
-│ PWA (React)  │ ───────► │ Servidor CarlaTV (Rust)  │ ───────► │ Proveedor IPTV  │
-│ iPhone/Android│ ◄─────── │ axum + reqwest + ffmpeg  │ ◄─────── │ (Xtream Codes)  │
-└──────────────┘          └──────────────────────────┘          └─────────────────┘
+ 1) Modo directo (GitHub Pages, sin servidor)
+ ┌───────────────────────────┐   HTTPS + CORS   ┌─────────────────┐
+ │ PWA en GitHub Pages       │ ───────────────► │ Proveedor IPTV  │
+ │ React + Web Worker + IDB  │ ◄─────────────── │ (Xtream Codes)  │
+ └───────────────────────────┘                  └─────────────────┘
+
+ 2) Con servidor CarlaTV (opcional, en casa)
+ ┌──────────────┐  HTTPS   ┌──────────────────────────┐   HTTP   ┌─────────────────┐
+ │ PWA          │ ───────► │ Servidor CarlaTV (Rust)  │ ───────► │ Proveedor IPTV  │
+ └──────────────┘          │ axum + reqwest + ffmpeg  │          └─────────────────┘
+                           └──────────────────────────┘
 ```
 
-El servidor en Rust (`server/`) es necesario por cuatro motivos:
+### 1. Modo directo (por defecto en GitHub Pages)
 
-1. **Tamaño del catálogo.** Una lista como la de prueba ocupa unos 100 MB en JSON: 131.000 películas, 29.000 series y 47.000 canales. El servidor la descarga, la guarda en memoria y la sirve por páginas. El móvil solo recibe unos pocos KB cada vez, y la búsqueda tarda unos 20 ms.
-2. **Contenido mixto.** Los paneles IPTV sirven por `http://`, y una PWA instalada va por HTTPS. El navegador bloquearía esas imágenes y vídeos, así que el servidor hace de proxy. Las listas HLS se reescriben para que cada segmento pase también por él.
-3. **Formatos.** Muchas películas vienen en `.mkv`, a menudo con audio AC3, y Safari en iPhone no las reproduce. En **modo compatible** el servidor las re-empaqueta a HLS con `ffmpeg`, sin recodificar el vídeo, y la línea de tiempo permite saltar a cualquier punto.
-4. **Seguridad.** Las URLs del proxy van firmadas con HMAC, así que no funciona como proxy abierto. Además puedes poner una contraseña de acceso (`APP_PASSWORD`).
+El navegador habla directamente con el proveedor:
 
-El frontend (`web/`) está hecho con React, TypeScript, Vite y `vite-plugin-pwa`. No tiene más dependencias que `hls.js`, que solo se carga al abrir el reproductor.
+- Los catálogos se descargan y procesan en un **Web Worker**, fuera del hilo de la interfaz, y se guardan en **IndexedDB**. Con tu lista, la primera carga de películas tarda unos 8 s (unos 7,5 MB comprimidos); las siguientes tardan menos de 1 s. Se renuevan solos cada 6 horas.
+- La búsqueda, los filtros y la paginación se hacen en el propio dispositivo.
+- GitHub Pages va por HTTPS y el navegador no deja cargar `http://`. Por eso:
+  - si la URL del proveedor es `http://` (sin puerto o en el 80), la app prueba automáticamente su versión `https://`. Tu proveedor está detrás de Cloudflare y responde por HTTPS con CORS abierto, así que funciona;
+  - las carátulas y logos `http://` se sirven a través de [images.weserv.nl](https://images.weserv.nl), una caché de imágenes pública que las entrega por HTTPS.
 
-## Puesta en marcha
+Lo que **no** puede hacer sin servidor: reproducir `.mkv` en iPhone, porque Safari no los soporta. En ese caso el reproductor ofrece abrirlos en VLC o Infuse. Si el proveedor redirige un stream a una dirección `http://`, el navegador lo bloqueará, y para eso está el servidor.
 
-### Con Docker (recomendado)
+### 2. Servidor CarlaTV en Rust (opcional)
+
+Se configura en *Ajustes → Servidor CarlaTV* y se usa en estos casos:
+
+1. **Modo compatible:** re-empaqueta `.mkv` y audio AC3 a HLS con `ffmpeg`, sin recodificar el vídeo, para que se vean en iPhone. La línea de tiempo permite saltar a cualquier punto.
+2. **Proveedores solo HTTP:** hace de proxy, firmado con HMAC, de la API, las imágenes y el vídeo, y reescribe las listas HLS.
+3. **Catálogo en el servidor:** guarda y pagina el catálogo, de modo que el móvil no lo descarga entero.
+
+El servidor también sirve la propia web, así que puedes usarlo sin GitHub Pages. Si lo usas junto con Pages, acepta peticiones de otros dominios (CORS) y se protege con `APP_PASSWORD`: la app se autentica con un token, no con cookies.
+
+## Publicar en GitHub Pages
+
+1. En GitHub, ve a **Settings → Pages → Build and deployment → Source** y elige **GitHub Actions**.
+2. Haz merge de esta rama en `main`. El workflow `.github/workflows/pages.yml` compila `web/` y la publica en `https://arnauj.github.io/Carlatv/`.
+   - Se ejecuta con cada push a `main` que toque `web/`, o a mano desde *Actions → GitHub Pages → Run workflow*.
+3. Abre la URL en el móvil e instálala (ver abajo). La primera vez te pedirá los datos de tu lista.
+
+> **Repositorio privado:** GitHub Pages en repositorios privados necesita un plan de pago (Pro, Team o Enterprise). Con el plan gratuito tendrías que hacer público el repositorio. El código no contiene tus credenciales: se introducen en la app y se guardan solo en tu dispositivo. Ten en cuenta que la web publicada es accesible para cualquiera que tenga la URL, aunque sin tus datos no muestra nada.
+
+## Servidor CarlaTV (opcional)
+
+### Con Docker
 
 ```bash
 cp .env.example .env        # y cambia APP_PASSWORD
 docker compose up -d --build
 ```
 
-Abre `http://IP-DEL-SERVIDOR:8080`, entra con la contraseña y configura tu lista: URL del servidor Xtream, usuario y contraseña.
-
 ### Sin Docker (desarrollo)
 
-Requisitos: Rust 1.85 o superior, Node 20 o superior, y `ffmpeg` (opcional, para el modo compatible).
+Requisitos: Rust 1.85 o superior, Node 20 o superior, y `ffmpeg` (opcional).
 
 ```bash
-# servidor
-cd server && cargo run --release          # escucha en :8080
-
-# frontend con recarga en caliente (otra terminal)
+cd server && cargo run --release          # escucha en :8080 y sirve web/dist
 cd web && npm install && npm run dev      # http://localhost:5173 (con proxy a /api)
-
-# o bien, compilar el frontend y que lo sirva Rust
-cd web && npm run build                   # genera web/dist, que el servidor sirve
 ```
-
-Variables de entorno del servidor:
 
 | Variable | Por defecto | Para qué sirve |
 |---|---|---|
 | `BIND` | `0.0.0.0:8080` | Dirección y puerto |
 | `STATIC_DIR` | `../web/dist` | Carpeta de la web compilada |
 | `DATA_DIR` | `data` | Listas registradas, clave de firma y temporales de ffmpeg |
-| `APP_PASSWORD` | (vacía) | Contraseña para usar la app |
+| `APP_PASSWORD` | (vacía) | Contraseña para usar el servidor |
 | `UPSTREAM_USER_AGENT` | `VLC/3.0.21 LibVLC/3.0.21` | User-Agent con el que se conecta al proveedor |
 | `FFMPEG` | `ffmpeg` | Ruta de ffmpeg (ffprobe se busca a su lado) |
 
+> ⚠️ Muchos proveedores bloquean las IPs de centros de datos. Con tu lista ocurre: desde un servidor en la nube la API responde, pero los streams devuelven `511`. Ejecuta el servidor **en casa** (PC, Raspberry Pi o NAS).
+>
+> Si la web está en GitHub Pages (HTTPS), el servidor también tiene que ir por **HTTPS**. Lo más fácil es **Tailscale**: ejecuta `tailscale serve --bg 8080` y pon en Ajustes la URL `https://tu-equipo.tu-red.ts.net`. También sirve **Cloudflare Tunnel**.
+
 ## Instalarla en el móvil
 
-> ⚠️ **Dónde ejecutar el servidor:** muchos proveedores IPTV bloquean las IPs de centros de datos (VPS, nube). Con tu lista ocurre: desde un servidor en la nube la API responde, pero los streams devuelven `511`. Ejecuta CarlaTV **en casa**, en un PC, una Raspberry Pi o un NAS, que use tu conexión doméstica.
-
-Para que se instale como app, iOS y Android exigen **HTTPS**. Las formas más sencillas desde casa:
-
-- **Tailscale** (gratis): instala Tailscale en el servidor y en el móvil y ejecuta `tailscale serve --bg 8080`. Tendrás una URL `https://tu-equipo.tu-red.ts.net` que solo funciona en tus dispositivos.
-- **Cloudflare Tunnel**: ejecuta `cloudflared tunnel --url http://localhost:8080` para una prueba rápida, o crea un túnel con tu dominio. En este caso pon siempre `APP_PASSWORD`.
-- Un proxy inverso con certificado (Caddy o nginx) si ya tienes dominio y puertos abiertos.
-
-Después:
-
-- **iPhone (Safari):** abre la URL, pulsa *Compartir → Añadir a pantalla de inicio*.
-- **Android (Chrome):** abre la URL, pulsa *⋮ → Instalar aplicación*, o acepta el aviso que aparece.
+- **iPhone (Safari):** abre `https://arnauj.github.io/Carlatv/` y pulsa *Compartir → Añadir a pantalla de inicio*.
+- **Android (Chrome):** abre la URL y pulsa *⋮ → Instalar aplicación*.
 
 ## Reproducción
 
@@ -86,15 +103,16 @@ Después:
 |---|---|---|
 | TV en vivo (HLS) | HLS nativo de Safari | hls.js |
 | Películas/series `.mp4` | Directo | Directo |
-| Películas/series `.mkv` | Modo compatible (ffmpeg → HLS) | Directo y, si falla, modo compatible automático |
+| Películas/series `.mkv` | Con servidor: modo compatible (ffmpeg → HLS). Sin servidor: VLC o Infuse | Directo y, si falla y hay servidor, modo compatible |
 
-Si algo no se reproduce, el reproductor ofrece **Reintentar**, **Modo compatible** y **Abrir en VLC**, que pasa el enlace directo del proveedor a VLC.
+Si algo no se reproduce, el reproductor ofrece **Reintentar**, **Modo compatible** (con servidor) y **Abrir en VLC o Infuse**, que pasa el enlace directo del proveedor.
 
 **Límite de conexiones:** tu cuenta permite **1 conexión simultánea**. Si estás viendo algo en otro dispositivo, el proveedor rechazará la segunda conexión. El reproductor lo indica con un mensaje y cierra el remux en cuanto sales.
 
 ## Privacidad
 
-- Las credenciales de la lista se guardan en tu dispositivo (`localStorage`) y en `DATA_DIR/playlists.json` del servidor, para recordar las listas registradas. **No** se guardan en el repositorio.
+- Las credenciales de la lista se guardan en tu dispositivo (`localStorage`). Si usas el servidor, también en su `DATA_DIR/playlists.json`. **No** están en el repositorio ni en la web publicada.
+- En modo directo, las URLs de carátulas `http://`, que son públicas, pasan por images.weserv.nl.
 - Favoritos, progreso y ajustes se quedan en cada dispositivo.
 
 ## Tests

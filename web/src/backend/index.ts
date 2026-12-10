@@ -1,0 +1,98 @@
+// Dos formas de obtener los datos, con la misma interfaz:
+//  * DirectBackend: el navegador habla directamente con el proveedor IPTV.
+//    No necesita servidor: es lo que se usa en GitHub Pages.
+//  * ServerBackend: a través del servidor CarlaTV en Rust (opcional), que
+//    añade el modo compatible (ffmpeg) y evita bloqueos de contenido mixto.
+
+import type { Account, Category, EpgEntry, Kind, MovieInfo, Page, SearchResult, SeriesInfo } from '../api'
+
+export interface Creds {
+  url: string
+  username: string
+  password: string
+}
+
+export interface ItemsQuery {
+  category?: string
+  q?: string
+  sort?: string
+  offset?: number
+  limit?: number
+  lang?: string
+}
+
+export interface Backend {
+  mode: 'direct' | 'server'
+  /** ¿Puede re-empaquetar vídeo (ffmpeg)? */
+  canTranscode: boolean
+  register(c: Creds): Promise<{ id: string; account: Account }>
+  account(pid: string): Promise<Account>
+  categories(pid: string, kind: Kind, refresh?: boolean): Promise<{ total: number; categories: Category[] }>
+  items(pid: string, kind: Kind, q: ItemsQuery): Promise<Page>
+  search(pid: string, q: string, lang?: string, limit?: number): Promise<SearchResult>
+  movie(pid: string, id: number): Promise<MovieInfo>
+  series(pid: string, id: number): Promise<SeriesInfo>
+  epg(pid: string, id: number): Promise<EpgEntry[]>
+  playUrl(pid: string, kind: Kind, id: number, ext: string): string
+  transcode(pid: string, b: { kind: Kind; id: number; ext: string; start: number }): Promise<{ url: string; start: number }>
+  stopTranscode(pid: string): void
+  /** Comprueba si una URL de reproducción devuelve un error con mensaje (sólo servidor). */
+  diagnose?(src: string): Promise<string | null>
+}
+
+let current: Backend | null = null
+
+export function setBackend(b: Backend) {
+  current = b
+}
+
+const cur = () => {
+  if (!current) throw new Error('backend sin inicializar')
+  return current
+}
+
+/** Fachada que delega en el backend activo. */
+export const api: Backend = {
+  get mode() {
+    return cur().mode
+  },
+  get canTranscode() {
+    return cur().canTranscode
+  },
+  register: (c) => cur().register(c),
+  account: (pid) => cur().account(pid),
+  categories: (pid, k, r) => cur().categories(pid, k, r),
+  items: (pid, k, q) => cur().items(pid, k, q),
+  search: (pid, q, l, n) => cur().search(pid, q, l, n),
+  movie: (pid, id) => cur().movie(pid, id),
+  series: (pid, id) => cur().series(pid, id),
+  epg: (pid, id) => cur().epg(pid, id),
+  playUrl: (pid, k, id, e) => cur().playUrl(pid, k, id, e),
+  transcode: (pid, b) => cur().transcode(pid, b),
+  stopTranscode: (pid) => cur().stopTranscode(pid),
+  diagnose: (src) => cur().diagnose?.(src) ?? Promise.resolve(null),
+}
+
+/** Normaliza la URL del proveedor como hace el servidor Rust. */
+export function normalizeServerUrl(raw: string): string {
+  let u = raw.trim().replace(/\/+$/, '')
+  if (!/^https?:\/\//i.test(u)) u = `http://${u}`
+  try {
+    const p = new URL(u)
+    return `${p.protocol}//${p.host}`
+  } catch {
+    return u
+  }
+}
+
+/** Mismo identificador que calcula el servidor (sha256 de url|usuario|clave). */
+export async function playlistId(c: Creds): Promise<string> {
+  const s = `${normalizeServerUrl(c.url)}|${c.username.trim()}|${c.password.trim()}`
+  if (crypto?.subtle) {
+    const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))
+    return [...new Uint8Array(h).slice(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('')
+  }
+  let h = 5381
+  for (let i = 0; i < s.length; i++) h = (h * 33) ^ s.charCodeAt(i)
+  return (h >>> 0).toString(16)
+}

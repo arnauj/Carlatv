@@ -41,11 +41,11 @@ export default function App() {
     let off = false
     setPid(null)
     setConnError(null)
-    Promise.all([api.register(playlist), api.health()])
-      .then(([r, h]) => {
+    api
+      .register(playlist)
+      .then((r) => {
         if (off) return
-        setFfmpeg(h.ffmpeg)
-        if (h.auth_required && !h.authed) location.reload()
+        setFfmpeg(api.canTranscode)
         if (r.id !== playlist.serverId) store.savePlaylist({ ...playlist, serverId: r.id })
         setPid(r.id)
       })

@@ -82,72 +82,7 @@ export class ApiError extends Error {
   }
 }
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  let res: Response
-  try {
-    res = await fetch(`/api${path}`, init)
-  } catch {
-    throw new ApiError(0, 'No hay conexión con el servidor CarlaTV')
-  }
-  if (!res.ok) {
-    let msg = `Error ${res.status}`
-    try {
-      const body = await res.json()
-      if (body?.error) msg = body.error
-    } catch {
-      /* sin cuerpo */
-    }
-    throw new ApiError(res.status, msg)
-  }
-  if (res.status === 204) return undefined as T
-  return res.json()
-}
-
-const qs = (o: Record<string, string | number | undefined | null>) => {
-  const p = new URLSearchParams()
-  for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== null && v !== '') p.set(k, String(v))
-  const s = p.toString()
-  return s ? `?${s}` : ''
-}
-
-export const api = {
-  health: () => req<{ ok: boolean; ffmpeg: boolean; auth_required: boolean; authed: boolean }>('/health'),
-  login: (password: string) =>
-    req<void>('/login', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ password }),
-    }),
-  register: (c: { url: string; username: string; password: string }) =>
-    req<{ id: string; account: Account }>('/playlists', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(c),
-    }),
-  unregister: (pid: string) => req<void>(`/p/${pid}`, { method: 'DELETE' }),
-  account: (pid: string) => req<Account>(`/p/${pid}/account`),
-  categories: (pid: string, kind: Kind, refresh = false) =>
-    req<{ total: number; categories: Category[] }>(`/p/${pid}/categories/${kind}${refresh ? '?refresh=true' : ''}`),
-  items: (
-    pid: string,
-    kind: Kind,
-    o: { category?: string; q?: string; sort?: string; offset?: number; limit?: number; lang?: string },
-  ) => req<Page>(`/p/${pid}/items/${kind}${qs(o)}`),
-  search: (pid: string, q: string, lang?: string, limit = 40) =>
-    req<SearchResult>(`/p/${pid}/search${qs({ q, lang, limit })}`),
-  movie: (pid: string, id: number) => req<MovieInfo>(`/p/${pid}/movie/${id}`),
-  series: (pid: string, id: number) => req<SeriesInfo>(`/p/${pid}/series/${id}`),
-  epg: (pid: string, id: number) => req<EpgEntry[]>(`/p/${pid}/epg/${id}`),
-  transcode: (pid: string, b: { kind: Kind; id: number; ext: string; start: number }) =>
-    req<{ url: string; start: number }>(`/p/${pid}/transcode`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(b),
-    }),
-  stopTranscode: (pid: string) =>
-    fetch(`/api/p/${pid}/transcode`, { method: 'DELETE', keepalive: true }).catch(() => {}),
-  playUrl: (pid: string, kind: Kind, id: number, ext: string) => `/api/p/${pid}/play/${kind}/${id}.${ext}`,
-}
+export { api } from './backend'
 
 // ---------- Utilidades de presentación ----------
 

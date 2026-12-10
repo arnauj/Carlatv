@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, type Account } from '../api'
+import { ServerBackend } from '../backend/server'
 import { Icon, playlistIcons } from '../components/Icon'
 import { useApp } from '../ctx'
 import { back, go } from '../router'
@@ -79,6 +80,8 @@ export function Settings() {
         </div>
       </section>
 
+      <ServerSection />
+
       <section className="card">
         <h2>Reproducción</h2>
         <label className="toggle">
@@ -86,7 +89,7 @@ export function Settings() {
             <strong>Modo compatible siempre</strong>
             <span className="muted small block">
               Re-empaqueta el vídeo en el servidor con ffmpeg. Úsalo si las películas no se ven en tu dispositivo.
-              {!ffmpeg && ' (ffmpeg no está instalado en el servidor)'}
+              {!ffmpeg && ' (necesita un servidor CarlaTV con ffmpeg)'}
             </span>
           </span>
           <input
@@ -114,6 +117,66 @@ export function Settings() {
 
       <p className="muted small center pad">CarlaTV · PWA + Rust</p>
     </div>
+  )
+}
+
+function ServerSection() {
+  const server = useStore((s) => s.settings.server)
+  const [url, setUrl] = useState(server.url)
+  const [msg, setMsg] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const connect = async () => {
+    const base = url.trim().replace(/\/+$/, '')
+    if (!/^https?:\/\//.test(base)) return setMsg('La URL debe empezar por https://')
+    setBusy(true)
+    setMsg(null)
+    try {
+      await ServerBackend.health(base, null)
+      store.setSettings({ server: { url: base, token: null } })
+    } catch (e) {
+      setMsg(`No responde como servidor CarlaTV: ${(e as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="card">
+      <h2>Servidor CarlaTV (opcional)</h2>
+      <p className="muted small">
+        {api.mode === 'direct'
+          ? 'Ahora mismo la app habla directamente con tu proveedor IPTV, sin servidor. '
+          : `Conectado a ${server.url || 'este mismo servidor'}. `}
+        El servidor en Rust (en tu casa, por ejemplo con Tailscale) añade el modo compatible para ver .mkv en
+        iPhone y evita bloqueos de contenido mixto.
+      </p>
+      {server.url ? (
+        <button
+          className="btn ghost wide"
+          onClick={() => store.setSettings({ server: { url: '', token: null } })}
+        >
+          Desconectar y usar modo directo
+        </button>
+      ) : (
+        <>
+          <div className="search-field">
+            <input
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://mi-servidor.tailnet.ts.net"
+              inputMode="url"
+              autoCapitalize="off"
+              autoCorrect="off"
+            />
+          </div>
+          <button className="btn ghost wide" onClick={connect} disabled={!url.trim() || busy}>
+            {busy ? 'Comprobando…' : 'Conectar'}
+          </button>
+        </>
+      )}
+      {msg && <p className="form-error">{msg}</p>}
+    </section>
   )
 }
 

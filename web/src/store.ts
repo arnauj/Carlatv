@@ -36,6 +36,8 @@ export interface Settings {
   sortMovies: string
   sortSeries: string
   forceCompat: boolean
+  /** Servidor CarlaTV opcional (Rust). Vacío = modo directo. */
+  server: { url: string; token: string | null }
 }
 
 interface State {
@@ -53,7 +55,7 @@ const defaults: State = {
   active: null,
   favorites: {},
   progress: {},
-  settings: { lang: '', sortMovies: 'added', sortSeries: 'added', forceCompat: false },
+  settings: { lang: '', sortMovies: 'added', sortSeries: 'added', forceCompat: false, server: { url: '', token: null } },
 }
 
 function load(): State {

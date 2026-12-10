@@ -2,7 +2,12 @@ import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
+// En GitHub Pages la app vive en /<repositorio>/ (lo define el workflow).
+const base = process.env.VITE_BASE ?? '/'
+
 export default defineConfig({
+  base,
+  worker: { format: 'es' },
   plugins: [
     react(),
     VitePWA({
@@ -13,8 +18,9 @@ export default defineConfig({
         short_name: 'CarlaTV',
         description: 'TV en vivo, películas y series de tu lista IPTV',
         lang: 'es',
-        start_url: '/',
-        scope: '/',
+        start_url: base,
+        scope: base,
+        id: base,
         display: 'standalone',
         orientation: 'any',
         background_color: '#0b0b0f',
@@ -26,13 +32,14 @@ export default defineConfig({
         ],
       },
       workbox: {
-        navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//],
+        navigateFallback: `${base}index.html`,
+        navigateFallbackDenylist: [/\/api\//],
         runtimeCaching: [
           {
             // carátulas: primero caché
             urlPattern: ({ url }) =>
-              url.pathname.startsWith('/api/img') || /image\.tmdb\.org|themoviedb\.org/.test(url.hostname),
+              url.pathname.startsWith('/api/img') ||
+              /image\.tmdb\.org|themoviedb\.org|images\.weserv\.nl/.test(url.hostname),
             handler: 'CacheFirst',
             options: {
               cacheName: 'covers',

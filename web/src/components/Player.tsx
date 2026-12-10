@@ -97,14 +97,21 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     const fail = async (msg: string) => {
       if (cancelled) return
       // ¿El servidor devolvió un error (proveedor caído, límite de conexiones...)?
-      const serverError = currentSrc.startsWith('/api/') ? await diagnose(currentSrc) : null
+      const serverError = await api.diagnose!(currentSrc)
       if (cancelled) return
       // si el fichero llega bien pero el navegador no lo entiende, probamos el modo compatible
       if (!serverError && mode === 'direct' && !live && ffmpeg) {
         setMode('compat')
         return
       }
-      setError(serverError ?? msg)
+      let message = serverError ?? msg
+      if (!serverError && api.mode === 'direct') {
+        message =
+          isIOS && !directPlayable(req.ext)
+            ? `El iPhone no reproduce vídeos .${req.ext} en el navegador. Ábrelo en VLC o configura un servidor CarlaTV (Ajustes) para el modo compatible.`
+            : 'No se pudo reproducir. Puede que el proveedor rechace la conexión (¿tu única conexión está en uso en otro dispositivo?) o que el formato no sea compatible con este navegador.'
+      }
+      setError(message)
       setWaiting(false)
     }
     ;(v as HTMLVideoElement & { _fail?: (m: string) => void })._fail = fail
@@ -359,6 +366,11 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
             <a className="btn" href={externalUrl}>
               <Icon name="external" size={18} /> Abrir en VLC
             </a>
+            {isIOS && (
+              <a className="btn" href={`infuse://x-callback-url/play?url=${encodeURIComponent(directUrl)}`}>
+                Infuse
+              </a>
+            )}
           </div>
         </div>
       ) : (
@@ -425,21 +437,6 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       )}
     </div>
   )
-}
-
-/** Pide el primer byte de la fuente para obtener el mensaje de error del servidor. */
-async function diagnose(src: string): Promise<string | null> {
-  try {
-    const r = await fetch(src, { headers: { Range: 'bytes=0-1' } })
-    if (r.ok) {
-      r.body?.cancel().catch(() => {})
-      return null
-    }
-    const body = await r.json().catch(() => null)
-    return body?.error ?? describe(r.status)
-  } catch {
-    return 'No hay conexión con el servidor CarlaTV.'
-  }
 }
 
 function describe(code?: number, detail?: string): string {
