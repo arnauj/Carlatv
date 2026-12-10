@@ -4,8 +4,10 @@ import { api, cleanTitle, formatTime, type EpgEntry } from '../api'
 import { useApp, type PlayRequest } from '../ctx'
 import { store, useStore } from '../store'
 import { Icon } from './Icon'
+import { MkvPlayer, mseAvailable } from '../mkv/player'
 
-type Mode = 'direct' | 'compat'
+/** direct: el navegador abre el fichero · compat: remux en el servidor · mse: remux .mkv en el propio navegador */
+type Mode = 'direct' | 'compat' | 'mse'
 
 const isIOS =
   /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
@@ -31,8 +33,13 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const hideTimer = useRef<number>(0)
 
   const live = req.kind === 'live'
+  const canMse = !live && ['mkv', 'webm'].includes(req.ext.toLowerCase()) && mseAvailable()
   const initialMode: Mode =
-    !live && ffmpeg && (forceCompat || !directPlayable(req.ext)) ? 'compat' : 'direct'
+    !live && ffmpeg && (forceCompat || !directPlayable(req.ext))
+      ? 'compat'
+      : canMse && !directPlayable(req.ext)
+        ? 'mse'
+        : 'direct'
   const [mode, setMode] = useState<Mode>(initialMode)
   /** en modo compat, segundo del contenido en el que empieza el stream */
   const [offset, setOffset] = useState(0)
@@ -46,6 +53,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const [epg, setEpg] = useState<EpgEntry[]>([])
   const [ended, setEnded] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const [notice, setNotice] = useState<string | null>(null)
 
   const { title } = cleanTitle(req.title)
 
@@ -104,11 +112,21 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         setMode('compat')
         return
       }
+      // sin servidor: re-empaquetamos el .mkv en el propio navegador
+      if (!serverError && mode === 'direct' && canMse) {
+        setMode('mse')
+        return
+      }
+      if (mode === 'mse') {
+        setError(msg)
+        setWaiting(false)
+        return
+      }
       let message = serverError ?? msg
       if (!serverError && api.mode === 'direct') {
         message =
           isIOS && !directPlayable(req.ext)
-            ? `El iPhone no reproduce vídeos .${req.ext} en el navegador. Ábrelo en VLC o configura un servidor CarlaTV (Ajustes) para el modo compatible.`
+            ? `Este iPhone no puede reproducir vídeos .${req.ext} en el navegador (hace falta iOS 17.1 o posterior). Ábrelo en VLC o configura un servidor CarlaTV (Ajustes).`
             : 'No se pudo reproducir. Puede que el proveedor rechace la conexión (¿tu única conexión está en uso en otro dispositivo?) o que el formato no sea compatible con este navegador.'
       }
       setError(message)
@@ -116,8 +134,25 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     }
     ;(v as HTMLVideoElement & { _fail?: (m: string) => void })._fail = fail
 
+    let mkv: MkvPlayer | null = null
     if (live) {
       attach(api.playUrl(pid, 'live', req.id, 'm3u8'), true, 0)
+    } else if (mode === 'mse') {
+      setOffset(0)
+      setNotice(null)
+      currentSrc = api.playUrl(pid, req.kind, req.id, req.ext)
+      mkv = new MkvPlayer(v, currentSrc, {
+        durationHint: req.duration,
+        onError: (m) => {
+          if (!cancelled) {
+            setError(m)
+            setWaiting(false)
+          }
+        },
+        onWarning: (m) => !cancelled && setNotice(m),
+      })
+      mkv.start(startAt)
+      v.play().catch(() => setWaiting(false))
     } else if (mode === 'direct') {
       setOffset(0)
       attach(api.playUrl(pid, req.kind, req.id, req.ext), req.ext === 'm3u8', startAt)
@@ -139,6 +174,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
 
     return () => {
       cancelled = true
+      mkv?.destroy()
       hls.current?.destroy()
       hls.current = null
       v.removeAttribute('src')
@@ -303,7 +339,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration
-          if (!req.duration && isFinite(d) && mode === 'direct') setDuration(d)
+          if (!req.duration && isFinite(d) && mode !== 'compat') setDuration(d)
         }}
         onEnded={() => {
           setEnded(true)
@@ -327,6 +363,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         <div className="player-title">
           <strong>{title}</strong>
           {req.subtitle && <span>{req.subtitle}</span>}
+          {notice && <span className="player-notice">{notice}</span>}
           {current && (
             <span>
               Ahora: {current.title}
@@ -411,6 +448,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         )}
         <div className="player-actions">
           {mode === 'compat' && <span className="muted small">Modo compatible</span>}
+          {mode === 'mse' && <span className="muted small">MKV → MP4</span>}
           {req.next && (
             <button className="btn small" onClick={() => onNext(req.next!)}>
               <Icon name="next" size={16} fill /> Siguiente

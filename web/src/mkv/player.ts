@@ -1,0 +1,399 @@
+// Reproduce un .mkv en <video> sin servidor: lo descarga por partes,
+// lo re-empaqueta a MP4 fragmentado y lo pasa a (Managed)MediaSource.
+// Así funciona en iPhone (iOS 17.1+), donde Safari no abre .mkv.
+
+import { ClusterParser, HttpError, loadCues, openMkv, rangeFetch, type MkvInfo, type Sample, type Track } from './demux'
+import { fragment, muxTrack, type FragSample, type MuxTrack } from './fmp4'
+
+type MS = typeof MediaSource
+const MSClass: MS | undefined =
+  (globalThis as unknown as { ManagedMediaSource?: MS }).ManagedMediaSource ?? globalThis.MediaSource
+
+export const mseAvailable = () => !!MSClass
+
+const AHEAD = 90 // segundos de búfer por delante
+const BEHIND = 30 // segundos que conservamos por detrás
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+class Lane {
+  sb: SourceBuffer | null = null
+  mux: MuxTrack | null = null
+  queue: Uint8Array[] = []
+  pending: FragSample[] = []
+  // vídeo
+  gop: Sample[] = []
+  lastDur = 3750
+  // audio
+  nextDts: number | null = null
+  /** muestras vistas (para saber cuándo podemos configurar los búferes) */
+  seen = 0
+  /** descartar muestras (mientras se reintenta un salto) */
+  ignore = false
+  track: Track
+  id: number
+  constructor(track: Track, id: number) {
+    this.track = track
+    this.id = id
+  }
+  reset() {
+    this.ignore = false
+    this.queue = []
+    this.pending = []
+    this.gop = []
+    this.nextDts = null
+  }
+}
+
+export interface MkvPlayerEvents {
+  /** duración conocida por la ficha, por si el fichero no la trae */
+  durationHint?: number | null
+  onError: (message: string) => void
+  onWarning?: (message: string) => void
+}
+
+export class MkvPlayer {
+  private video: HTMLVideoElement
+  private url: string
+  private ev: MkvPlayerEvents
+  private ms: MediaSource
+  private objectUrl: string
+  private info!: MkvInfo
+  private lanes: Lane[] = []
+  private cues: Promise<[number, number][]> | null = null
+  private ctrl: AbortController | null = null
+  private loop: Promise<void> | null = null
+  private destroyed = false
+  private ready = false
+  private eof = false
+  private started = false
+  private onSeeking = () => this.seek(this.video.currentTime)
+  /** salto sin índice: comprobamos dónde hemos caído y afinamos */
+  private probe: { target: number; pos: number; iter: number } | null = null
+
+  constructor(video: HTMLVideoElement, url: string, ev: MkvPlayerEvents) {
+    this.video = video
+    this.url = url
+    this.ev = ev
+    this.ms = new MSClass!()
+    if ('ManagedMediaSource' in globalThis) video.disableRemotePlayback = true
+    this.objectUrl = URL.createObjectURL(this.ms)
+    video.src = this.objectUrl
+  }
+
+  async start(at = 0) {
+    try {
+      await new Promise<void>((res) =>
+        this.ms.readyState === 'open' ? res() : this.ms.addEventListener('sourceopen', () => res(), { once: true }),
+      )
+      this.info = await openMkv(this.url)
+      if (this.destroyed) return
+      if (!(this.info.duration > 0) && this.ev.durationHint) this.info.duration = this.ev.durationHint
+      if (this.info.duration > 0) this.ms.duration = this.info.duration
+
+      const video = this.info.tracks.find((t) => t.type === 'video')
+      const audios = this.info.tracks.filter((t) => t.type === 'audio')
+      const lang = (t: Track) => /^(spa|es|esp)/i.test(t.language)
+      const audio = audios.find(lang) ?? audios.find((t) => t.isDefault) ?? audios[0]
+      if (!video) throw new Error('El vídeo no tiene pista de imagen')
+      this.lanes = [new Lane(video, 1), ...(audio ? [new Lane(audio, 2)] : [])]
+
+      this.video.addEventListener('seeking', this.onSeeking)
+      await this.run(at)
+    } catch (e) {
+      if (!this.destroyed) this.ev.onError(describe(e))
+    }
+  }
+
+  destroy() {
+    this.destroyed = true
+    this.ctrl?.abort()
+    this.video.removeEventListener('seeking', this.onSeeking)
+    try {
+      this.video.removeAttribute('src')
+      this.video.load()
+    } catch {
+      /* nada */
+    }
+    URL.revokeObjectURL(this.objectUrl)
+  }
+
+  // ---------- descarga y análisis ----------
+
+  private async positionFor(t: number): Promise<{ pos: number; sync: boolean }> {
+    if (t <= 0.5) return { pos: this.info.firstCluster, sync: false }
+    this.cues ??= loadCues(this.url, this.info).catch(() => [])
+    const cues = await this.cues
+    if (cues.length) {
+      let best = cues[0]
+      for (const c of cues) if (c[0] <= t) best = c
+      return { pos: best[1], sync: false }
+    }
+    // sin índice: estimamos por tamaño y buscamos el siguiente cluster
+    const size = this.info.size ?? 0
+    if (!size || !this.info.duration) return { pos: this.info.firstCluster, sync: false }
+    const frac = Math.max(0, Math.min(0.99, t / this.info.duration - 0.01))
+    return { pos: Math.floor(this.info.firstCluster + frac * (size - this.info.firstCluster)), sync: true }
+  }
+
+  private async run(at: number) {
+    this.ctrl?.abort()
+    await this.loop?.catch(() => {})
+    if (this.destroyed) return
+    const ctrl = new AbortController()
+    this.ctrl = ctrl
+    this.eof = false
+    this.lanes.forEach((l) => l.reset())
+    for (const l of this.lanes) if (l.sb?.updating) l.sb.abort()
+
+    const { pos, sync } = this.probe && this.probe.target === at && this.probe.iter > 0 ? { pos: this.probe.pos, sync: true } : await this.positionFor(at)
+    if (ctrl.signal.aborted) return
+    this.probe = sync ? { target: at, pos, iter: this.probe?.target === at ? this.probe.iter : 0 } : null
+    this.loop = this.feed(pos, sync, ctrl.signal, at).catch((e) => {
+      if (!ctrl.signal.aborted && !this.destroyed) this.ev.onError(describe(e))
+    })
+  }
+
+  private async feed(pos: number, sync: boolean, signal: AbortSignal, startAt: number) {
+    const parser = new ClusterParser(this.info, pos, this.lanes.map((l) => l.track), (s) => this.onSample(s), sync)
+    const { res } = await rangeFetch(this.url, pos, null, signal)
+    const reader = res.body!.getReader()
+    signal.addEventListener('abort', () => reader.cancel().catch(() => {}), { once: true })
+    for (;;) {
+      await this.waitForRoom(signal)
+      if (signal.aborted) return
+      const { value, done } = await reader.read()
+      if (signal.aborted) return
+      if (done) break
+      parser.push(value)
+      if (!this.ready) await this.setup()
+      this.pump()
+      if (this.ready && !this.started) {
+        this.started = true
+        if (startAt > 0.5) this.video.currentTime = startAt
+      }
+    }
+    // fin del fichero
+    for (const l of this.lanes) this.flush(l, true)
+    this.pump()
+    this.eof = true
+    await this.drained(signal)
+    if (!signal.aborted && this.ms.readyState === 'open') {
+      try {
+        this.ms.endOfStream()
+      } catch {
+        /* ya cerrado */
+      }
+    }
+  }
+
+  private bufferedAhead(): number {
+    const t = this.video.currentTime
+    let ahead = Infinity
+    for (const l of this.lanes) {
+      if (!l.sb) continue
+      const b = l.sb.buffered
+      let end = t
+      for (let i = 0; i < b.length; i++) if (b.start(i) <= t + 0.5 && b.end(i) > end) end = b.end(i)
+      ahead = Math.min(ahead, end - t)
+    }
+    return ahead === Infinity ? 0 : ahead
+  }
+
+  private async waitForRoom(signal: AbortSignal) {
+    for (;;) {
+      if (signal.aborted || this.destroyed) return
+      const queued = this.lanes.reduce((a, l) => a + l.queue.reduce((x, q) => x + q.length, 0), 0)
+      const streaming = (this.ms as MediaSource & { streaming?: boolean }).streaming
+      if (queued < 6e6 && this.bufferedAhead() < AHEAD && streaming !== false) return
+      this.trim()
+      await sleep(400)
+    }
+  }
+
+  private async drained(signal: AbortSignal) {
+    while (!signal.aborted && this.lanes.some((l) => l.queue.length || l.sb?.updating)) await sleep(200)
+  }
+
+  // ---------- muestras → fragmentos ----------
+
+  private onSample(s: Sample) {
+    const lane = this.lanes.find((l) => l.track.number === s.track)
+    if (!lane) return
+    lane.seen++
+    if (this.probe && lane.track.type === 'video' && s.key) {
+      const pr = this.probe
+      this.probe = null
+      const off = s.pts - pr.target
+      const size = this.info.size ?? 0
+      if (Math.abs(off) > 20 && pr.iter < 3 && size && this.info.duration) {
+        const rate = (size - this.info.firstCluster) / this.info.duration
+        const pos = Math.max(this.info.firstCluster, Math.min(size - 1, Math.floor(pr.pos - (off + 5) * rate)))
+        this.probe = { target: pr.target, pos, iter: pr.iter + 1 }
+        queueMicrotask(() => this.run(pr.target).catch((e) => this.ev.onError(describe(e))))
+        this.lanes.forEach((l) => (l.ignore = true))
+        return
+      }
+    }
+    if (lane.ignore) return
+    if (lane.track.type === 'video') {
+      if (s.key && lane.gop.length) this.flushGop(lane, s.pts)
+      if (!lane.gop.length && !s.key) return // esperamos a un fotograma clave
+      lane.gop.push(s)
+    } else {
+      if (!lane.mux && !this.ready) {
+        lane.gop.push(s) // guardamos hasta conocer el códec
+        return
+      }
+      this.pushAudio(lane, s)
+    }
+  }
+
+  private pushAudio(lane: Lane, s: Sample) {
+    const ts = lane.mux?.timescale ?? lane.track.sampleRate
+    const per = lane.mux?.frameSamples || 1024
+    const t = Math.round(s.pts * ts)
+    if (lane.nextDts === null || Math.abs(t - lane.nextDts) > ts * 0.15) lane.nextDts = t
+    lane.pending.push({ data: s.data, dts: lane.nextDts, duration: per, cts: 0, key: true })
+    lane.nextDts += per
+    if (lane.pending.length >= 64) this.flush(lane)
+  }
+
+  private flushGop(lane: Lane, nextPts: number | null) {
+    const g = lane.gop
+    lane.gop = []
+    if (!g.length) return
+    const pts = g.map((s) => Math.round(s.pts * 90000))
+    const sorted = [...pts].sort((a, b) => a - b)
+    for (let i = 0; i < g.length; i++) {
+      const dts = sorted[i]
+      let dur = i + 1 < g.length ? sorted[i + 1] - dts : nextPts !== null ? Math.round(nextPts * 90000) - dts : lane.lastDur
+      if (dur <= 0 || dur > lane.lastDur * 4) dur = lane.lastDur
+      else lane.lastDur = dur
+      lane.pending.push({ data: g[i].data, dts, duration: dur, cts: pts[i] - dts, key: g[i].key })
+    }
+    this.flush(lane)
+  }
+
+  private flush(lane: Lane, final = false) {
+    if (final && lane.track.type === 'video' && lane.gop.length) this.flushGop(lane, null)
+    if (!lane.mux || !lane.pending.length) return
+    lane.queue.push(fragment(lane.id, lane.pending))
+    lane.pending = []
+  }
+
+  /** Crea los SourceBuffer cuando ya tenemos la primera muestra de cada pista. */
+  private async setup() {
+    const [v, a] = this.lanes
+    if (!v.seen) return
+    if (a && !a.seen && v.seen < 120) return // esperamos al audio un poco
+
+    const vm = muxTrack(v.track, new Uint8Array(0))
+    if (!vm || !MSClass!.isTypeSupported(vm.mime)) throw new Error(`Este dispositivo no puede decodificar el vídeo (${v.track.codec})`)
+    v.mux = vm
+    v.sb = this.addBuffer(vm)
+
+    if (a) {
+      const am = a.gop.length ? muxTrack(a.track, a.gop[0].data) : null
+      if (am && MSClass!.isTypeSupported(am.mime)) {
+        a.mux = am
+        a.sb = this.addBuffer(am)
+        const held = a.gop
+        a.gop = []
+        held.forEach((s) => this.pushAudio(a, s))
+      } else {
+        this.ev.onWarning?.(`El audio (${a.track.codec.replace('A_', '')}) no es compatible con este dispositivo: se reproduce sin sonido. Prueba con VLC.`)
+        this.lanes = [v]
+      }
+    }
+    this.ready = true
+  }
+
+  private addBuffer(m: MuxTrack): SourceBuffer {
+    const sb = this.ms.addSourceBuffer(m.mime)
+    sb.mode = 'segments'
+    sb.addEventListener('updateend', () => this.pump())
+    sb.addEventListener('error', () => this.ev.onError('Error al decodificar el vídeo'))
+    this.lanes.find((l) => l.mux === m)!.queue.unshift(m.init)
+    return sb
+  }
+
+  private pump() {
+    for (const l of this.lanes) {
+      if (!l.sb || l.sb.updating || !l.queue.length || this.ms.readyState !== 'open') continue
+      const next = l.queue[0]
+      try {
+        l.sb.appendBuffer(next as BufferSource)
+        l.queue.shift()
+      } catch (e) {
+        if ((e as DOMException).name === 'QuotaExceededError') this.trim(true)
+        else throw e
+      }
+    }
+  }
+
+  /** Libera lo que queda lejos de la posición actual (el iPhone tiene poca memoria). */
+  private trim(force = false) {
+    const t = this.video.currentTime
+    const from = t - (force ? 5 : BEHIND)
+    const to = t + AHEAD * 1.5
+    for (const l of this.lanes) {
+      const sb = l.sb
+      if (!sb || sb.updating) continue
+      for (let i = 0; i < sb.buffered.length; i++) {
+        const a = sb.buffered.start(i)
+        const b = sb.buffered.end(i)
+        const cut: [number, number] | null = b < from ? [a, b] : a < from ? [a, from] : a > to ? [a, b] : null
+        if (cut && cut[1] - cut[0] > 1) {
+          try {
+            sb.remove(cut[0], cut[1])
+          } catch {
+            /* ocupado */
+          }
+          break // una operación cada vez (remove es asíncrono)
+        }
+      }
+    }
+  }
+
+  // ---------- saltos ----------
+
+  private isBuffered(t: number) {
+    return this.lanes.every((l) => {
+      const b = l.sb?.buffered
+      if (!b) return false
+      for (let i = 0; i < b.length; i++) if (b.start(i) <= t + 0.2 && b.end(i) > t + 0.5) return true
+      return false
+    })
+  }
+
+  private seekTimer = 0
+  private seek(t: number) {
+    if (!this.ready || this.destroyed || this.isBuffered(t)) return
+    // si sólo falta un poco por delante de lo descargado, dejamos que siga
+    if (!this.eof && this.ctrl && !this.ctrl.signal.aborted) {
+      const ahead = this.lanes[0].sb?.buffered
+      if (ahead?.length) {
+        const end = ahead.end(ahead.length - 1)
+        const start = ahead.start(ahead.length - 1)
+        if (t >= start && t < end + 8) return
+      }
+    }
+    clearTimeout(this.seekTimer)
+    this.seekTimer = window.setTimeout(() => {
+      this.run(t).catch((e) => this.ev.onError(describe(e)))
+    }, 150)
+  }
+}
+
+function describe(e: unknown): string {
+  if (e instanceof HttpError) {
+    if (e.status === 200) return 'El proveedor no permite leer el vídeo por partes.'
+    if ([401, 403, 456, 458, 511].includes(e.status))
+      return `El proveedor ha rechazado la conexión (${e.status}). ¿Tu única conexión está en uso en otro dispositivo?`
+    if (e.status === 404) return 'Este contenido no está disponible en el servidor.'
+    return e.message
+  }
+  if (e instanceof TypeError)
+    return 'El navegador no puede leer este vídeo del proveedor (redirige a una dirección http:// o no permite CORS). Ábrelo en VLC o usa un servidor CarlaTV.'
+  return (e as Error)?.message ?? String(e)
+}

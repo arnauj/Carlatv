@@ -40,7 +40,9 @@ El navegador habla directamente con el proveedor:
   - si la URL del proveedor es `http://` (sin puerto o en el 80), la app prueba automáticamente su versión `https://`. Tu proveedor está detrás de Cloudflare y responde por HTTPS con CORS abierto, así que funciona;
   - las carátulas y logos `http://` se sirven a través de [images.weserv.nl](https://images.weserv.nl), una caché de imágenes pública que las entrega por HTTPS.
 
-Lo que **no** puede hacer sin servidor: reproducir `.mkv` en iPhone, porque Safari no los soporta. En ese caso el reproductor ofrece abrirlos en VLC o Infuse. Si el proveedor redirige un stream a una dirección `http://`, el navegador lo bloqueará, y para eso está el servidor.
+- **`.mkv` en iPhone sin servidor:** Safari no abre Matroska, así que la app lo re-empaqueta en el propio navegador (`web/src/mkv/`). Lee el fichero por partes con peticiones Range, extrae las pistas, construye MP4 fragmentado y se lo pasa a `ManagedMediaSource` (iOS 17.1 o posterior). No recodifica nada: H.264/H.265 con AAC, AC-3, E-AC-3 o MP3. Usa el índice (Cues) para saltar y, si el fichero no lo tiene, estima la posición. Elige la pista de audio en español si existe.
+  - Si el audio es DTS, TrueHD u Opus, se reproduce sin sonido y se avisa.
+  - Si el proveedor redirige a una dirección `http://` o no permite leer por partes, el navegador no puede hacerlo: entonces queda VLC, Infuse o el servidor CarlaTV.
 
 ### 2. Servidor CarlaTV en Rust (opcional)
 
@@ -103,7 +105,7 @@ cd web && npm install && npm run dev      # http://localhost:5173 (con proxy a /
 |---|---|---|
 | TV en vivo (HLS) | HLS nativo de Safari | hls.js |
 | Películas/series `.mp4` | Directo | Directo |
-| Películas/series `.mkv` | Con servidor: modo compatible (ffmpeg → HLS). Sin servidor: VLC o Infuse | Directo y, si falla y hay servidor, modo compatible |
+| Películas/series `.mkv` | Sin servidor: remux en el navegador (MKV → MP4, iOS 17.1+). Con servidor: modo compatible (ffmpeg → HLS) | Directo y, si falla, remux en el navegador o en el servidor |
 
 Si algo no se reproduce, el reproductor ofrece **Reintentar**, **Modo compatible** (con servidor) y **Abrir en VLC o Infuse**, que pasa el enlace directo del proveedor.
 
