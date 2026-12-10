@@ -5,6 +5,7 @@ import { Icon, playlistIcons } from '../components/Icon'
 import { useApp } from '../ctx'
 import { back, go } from '../router'
 import { store, useStore, type Playlist } from '../store'
+import { appVersion, checkUpdate, forceReload } from '../update'
 
 const LANGS = ['', 'ES', 'EN', 'FR', 'IT', 'DE', 'PT', 'AR', 'LAT']
 
@@ -115,7 +116,9 @@ export function Settings() {
         <p className="muted small">El servidor lo actualiza automáticamente cada 6 horas.</p>
       </section>
 
-      <p className="muted small center pad">CarlaTV · PWA + Rust</p>
+      <AppSection />
+
+      <p className="muted small center pad">CarlaTV · versión {appVersion}</p>
     </div>
   )
 }
@@ -287,5 +290,33 @@ export function PlaylistForm({ id, first }: { id?: string; first?: boolean }) {
         )}
       </form>
     </div>
+  )
+}
+
+function AppSection() {
+  const [msg, setMsg] = useState<string | null>(null)
+  return (
+    <section className="card">
+      <h2>Aplicación</h2>
+      <button
+        className="btn ghost wide"
+        onClick={async () => {
+          setMsg('Buscando…')
+          try {
+            setMsg((await checkUpdate()) ? 'Instalando la versión nueva…' : 'Ya tienes la última versión.')
+          } catch {
+            setMsg('No se pudo comprobar. ¿Hay conexión?')
+          }
+        }}
+      >
+        <Icon name="refresh" size={18} /> Buscar actualización
+      </button>
+      <button className="btn ghost wide" onClick={forceReload}>
+        Forzar recarga de la app
+      </button>
+      <p className="muted small">
+        {msg ?? `Versión ${appVersion}. «Forzar recarga» descarga la app de nuevo; tus listas y ajustes se conservan.`}
+      </p>
+    </section>
   )
 }

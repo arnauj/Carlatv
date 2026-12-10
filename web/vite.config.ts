@@ -5,8 +5,11 @@ import { VitePWA } from 'vite-plugin-pwa'
 // En GitHub Pages la app vive en /<repositorio>/ (lo define el workflow).
 const base = process.env.VITE_BASE ?? '/'
 
+const version = `${(process.env.GITHUB_SHA ?? 'dev').slice(0, 7)} · ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`
+
 export default defineConfig({
   base,
+  define: { __APP_VERSION__: JSON.stringify(version) },
   worker: { format: 'es' },
   plugins: [
     react(),
