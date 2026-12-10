@@ -119,7 +119,8 @@ export class MkvPlayer {
       this.video.addEventListener('seeking', this.onSeeking)
       await this.run(at)
     } catch (e) {
-      if (!this.destroyed) this.ev.onError(describe(e))
+      if (this.destroyed) return
+      this.ev.onError(e instanceof TypeError ? await diagnoseBlocked(this.url) : describe(e))
     }
   }
 
@@ -459,6 +460,20 @@ export class MkvPlayer {
     this.seekTimer = window.setTimeout(() => {
       this.run(t).catch((e) => this.ev.onError(describe(e)))
     }, 150)
+  }
+}
+
+/** El navegador no deja leer el vídeo: averiguamos por qué para dar un mensaje útil. */
+async function diagnoseBlocked(url: string): Promise<string> {
+  const tail = 'Ábrelo en VLC o Infuse, o usa un servidor CarlaTV en casa (Ajustes).'
+  try {
+    const r = await fetch(url, { redirect: 'manual' })
+    r.body?.cancel().catch(() => {})
+    if (r.type === 'opaqueredirect')
+      return `Tu proveedor envía el vídeo desde otro servidor (redirección) que el navegador no deja leer desde una web HTTPS. ${tail}`
+    return `El proveedor respondió ${r.status} pero el navegador no pudo leer el vídeo. ${tail}`
+  } catch {
+    return `El proveedor no permite que el navegador lea el vídeo (CORS). ${tail}`
   }
 }
 
