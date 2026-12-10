@@ -1,0 +1,12 @@
+services:
+  carlatv:
+    build: .
+    container_name: carlatv
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # Contraseña para entrar en la app (muy recomendable si la expones a internet)
+      APP_PASSWORD: ${APP_PASSWORD:-}
+    volumes:
+      - ./data:/data

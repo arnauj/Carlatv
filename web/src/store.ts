@@ -1,0 +1,156 @@
+// Estado persistente en el dispositivo (localStorage): listas, favoritos,
+// progreso de reproducción y ajustes. Sin dependencias externas.
+
+import { useSyncExternalStore } from 'react'
+import type { Kind } from './api'
+
+export interface Playlist {
+  localId: string
+  name: string
+  icon: string
+  url: string
+  username: string
+  password: string
+  /** id que asigna el servidor Rust al registrarla */
+  serverId?: string
+}
+
+export interface SavedItem {
+  kind: Kind
+  id: number
+  name: string
+  icon: string | null
+  ext?: string | null
+}
+
+export interface Progress extends SavedItem {
+  position: number
+  duration: number
+  updated: number
+  /** para episodios: la serie a la que pertenecen */
+  series?: { id: number; name: string; icon: string | null; season: number }
+}
+
+export interface Settings {
+  lang: string
+  sortMovies: string
+  sortSeries: string
+  forceCompat: boolean
+}
+
+interface State {
+  playlists: Playlist[]
+  active: string | null
+  favorites: Record<string, SavedItem[]>
+  progress: Record<string, Record<string, Progress>>
+  settings: Settings
+}
+
+const KEY = 'carlatv:v1'
+
+const defaults: State = {
+  playlists: [],
+  active: null,
+  favorites: {},
+  progress: {},
+  settings: { lang: '', sortMovies: 'added', sortSeries: 'added', forceCompat: false },
+}
+
+function load(): State {
+  try {
+    const raw = localStorage.getItem(KEY)
+    if (raw) {
+      const s = JSON.parse(raw)
+      return { ...defaults, ...s, settings: { ...defaults.settings, ...s.settings } }
+    }
+  } catch {
+    /* corrupto: empezamos de cero */
+  }
+  return defaults
+}
+
+let state: State = load()
+const listeners = new Set<() => void>()
+
+function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
+  const p = typeof patch === 'function' ? patch(state) : patch
+  state = { ...state, ...p }
+  try {
+    localStorage.setItem(KEY, JSON.stringify(state))
+  } catch {
+    /* almacenamiento lleno */
+  }
+  listeners.forEach((l) => l())
+}
+
+const subscribe = (l: () => void) => {
+  listeners.add(l)
+  return () => listeners.delete(l)
+}
+
+export function useStore<T>(sel: (s: State) => T): T {
+  return useSyncExternalStore(subscribe, () => sel(state))
+}
+
+export const getState = () => state
+
+export const itemKey = (kind: Kind, id: number) => `${kind}:${id}`
+
+export const store = {
+  activePlaylist(): Playlist | undefined {
+    return state.playlists.find((p) => p.localId === state.active) ?? state.playlists[0]
+  },
+  savePlaylist(p: Playlist) {
+    set((s) => {
+      const exists = s.playlists.some((x) => x.localId === p.localId)
+      return {
+        playlists: exists ? s.playlists.map((x) => (x.localId === p.localId ? p : x)) : [...s.playlists, p],
+        active: p.localId,
+      }
+    })
+  },
+  removePlaylist(localId: string) {
+    set((s) => {
+      const playlists = s.playlists.filter((p) => p.localId !== localId)
+      return { playlists, active: s.active === localId ? (playlists[0]?.localId ?? null) : s.active }
+    })
+  },
+  setActive(localId: string) {
+    set({ active: localId })
+  },
+  setSettings(patch: Partial<Settings>) {
+    set((s) => ({ settings: { ...s.settings, ...patch } }))
+  },
+  toggleFavorite(pid: string, item: SavedItem) {
+    set((s) => {
+      const list = s.favorites[pid] ?? []
+      const has = list.some((f) => f.kind === item.kind && f.id === item.id)
+      return {
+        favorites: {
+          ...s.favorites,
+          [pid]: has ? list.filter((f) => !(f.kind === item.kind && f.id === item.id)) : [item, ...list],
+        },
+      }
+    })
+  },
+  saveProgress(pid: string, p: Progress) {
+    set((s) => {
+      const map = { ...(s.progress[pid] ?? {}) }
+      map[itemKey(p.kind, p.id)] = p
+      // limitamos el historial a 200 entradas
+      const entries = Object.entries(map).sort((a, b) => b[1].updated - a[1].updated)
+      return { progress: { ...s.progress, [pid]: Object.fromEntries(entries.slice(0, 200)) } }
+    })
+  },
+  removeProgress(pid: string, kind: Kind, id: number) {
+    set((s) => {
+      const map = { ...(s.progress[pid] ?? {}) }
+      delete map[itemKey(kind, id)]
+      return { progress: { ...s.progress, [pid]: map } }
+    })
+  },
+}
+
+export function useActivePlaylist(): Playlist | undefined {
+  return useStore((s) => s.playlists.find((p) => p.localId === s.active) ?? s.playlists[0])
+}

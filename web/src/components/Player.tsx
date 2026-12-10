@@ -1,0 +1,451 @@
+import Hls from 'hls.js'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, cleanTitle, formatTime, type EpgEntry } from '../api'
+import { useApp, type PlayRequest } from '../ctx'
+import { store, useStore } from '../store'
+import { Icon } from './Icon'
+
+type Mode = 'direct' | 'compat'
+
+const isIOS =
+  /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+const nativeHls = () => document.createElement('video').canPlayType('application/vnd.apple.mpegurl') !== ''
+
+/** Formatos que el navegador suele reproducir directamente. */
+function directPlayable(ext: string) {
+  const e = ext.toLowerCase()
+  if (['mp4', 'm4v', 'mov', 'm3u8'].includes(e)) return true
+  if (e === 'webm' || e === 'mkv') return !isIOS // Chrome/Android sí, Safari no
+  return false
+}
+
+export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: () => void; onNext: (r: PlayRequest) => void }) {
+  const { pid, playlist, ffmpeg } = useApp()
+  const forceCompat = useStore((s) => s.settings.forceCompat)
+  const favs = useStore((s) => s.favorites[pid])
+  const isFav = !!favs?.some((f) => f.kind === req.kind && f.id === req.id)
+
+  const video = useRef<HTMLVideoElement>(null)
+  const wrap = useRef<HTMLDivElement>(null)
+  const hls = useRef<Hls | null>(null)
+  const hideTimer = useRef<number>(0)
+
+  const live = req.kind === 'live'
+  const initialMode: Mode =
+    !live && ffmpeg && (forceCompat || !directPlayable(req.ext)) ? 'compat' : 'direct'
+  const [mode, setMode] = useState<Mode>(initialMode)
+  /** en modo compat, segundo del contenido en el que empieza el stream */
+  const [offset, setOffset] = useState(0)
+  const [startAt, setStartAt] = useState(req.resume ?? 0)
+  const [playing, setPlaying] = useState(false)
+  const [waiting, setWaiting] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [time, setTime] = useState(0)
+  const [duration, setDuration] = useState(req.duration ?? 0)
+  const [controls, setControls] = useState(true)
+  const [epg, setEpg] = useState<EpgEntry[]>([])
+  const [ended, setEnded] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+
+  const { title } = cleanTitle(req.title)
+
+  // ---------- carga de la fuente ----------
+  useEffect(() => {
+    const v = video.current
+    if (!v) return
+    let cancelled = false
+    setError(null)
+    setWaiting(true)
+    setEnded(false)
+
+    let currentSrc = ''
+    const attach = (src: string, isHls: boolean, seek: number) => {
+      currentSrc = src
+      // Safari (iPhone/iPad) reproduce HLS de forma nativa; en el resto usamos hls.js
+      if (isHls && Hls.isSupported() && !(isIOS && nativeHls())) {
+        const h = new Hls({
+          lowLatencyMode: false,
+          backBufferLength: 30,
+          maxBufferLength: live ? 20 : 60,
+          startPosition: seek > 0 ? seek : -1,
+        })
+        hls.current = h
+        h.on(Hls.Events.ERROR, (_e, data) => {
+          if (!data.fatal) return
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && data.details !== 'manifestLoadError') h.startLoad()
+          else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) h.recoverMediaError()
+          else fail(describe(data.response?.code, data.details))
+        })
+        h.loadSource(src)
+        h.attachMedia(v)
+      } else {
+        v.src = src
+        if (seek > 0) {
+          const onMeta = () => {
+            v.currentTime = seek
+            v.removeEventListener('loadedmetadata', onMeta)
+          }
+          v.addEventListener('loadedmetadata', onMeta)
+        }
+      }
+      v.play().catch(() => {
+        /* el usuario tendrá que pulsar play (política de autoplay) */
+        setWaiting(false)
+      })
+    }
+
+    const fail = async (msg: string) => {
+      if (cancelled) return
+      // ¿El servidor devolvió un error (proveedor caído, límite de conexiones...)?
+      const serverError = currentSrc.startsWith('/api/') ? await diagnose(currentSrc) : null
+      if (cancelled) return
+      // si el fichero llega bien pero el navegador no lo entiende, probamos el modo compatible
+      if (!serverError && mode === 'direct' && !live && ffmpeg) {
+        setMode('compat')
+        return
+      }
+      setError(serverError ?? msg)
+      setWaiting(false)
+    }
+    ;(v as HTMLVideoElement & { _fail?: (m: string) => void })._fail = fail
+
+    if (live) {
+      attach(api.playUrl(pid, 'live', req.id, 'm3u8'), true, 0)
+    } else if (mode === 'direct') {
+      setOffset(0)
+      attach(api.playUrl(pid, req.kind, req.id, req.ext), req.ext === 'm3u8', startAt)
+    } else {
+      api
+        .transcode(pid, { kind: req.kind, id: req.id, ext: req.ext, start: Math.max(0, Math.floor(startAt)) })
+        .then((r) => {
+          if (cancelled) return
+          setOffset(r.start)
+          attach(r.url, true, 0)
+        })
+        .catch((e) => {
+          if (!cancelled) {
+            setError(e.message)
+            setWaiting(false)
+          }
+        })
+    }
+
+    return () => {
+      cancelled = true
+      hls.current?.destroy()
+      hls.current = null
+      v.removeAttribute('src')
+      v.load()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pid, req.kind, req.id, req.ext, mode, startAt, attempt])
+
+  // al cerrar: liberar el remux en el servidor (límite de 1 conexión)
+  useEffect(() => () => void api.stopTranscode(pid), [pid])
+
+  // EPG de canales
+  useEffect(() => {
+    if (!live) return
+    api
+      .epg(pid, req.id)
+      .then(setEpg)
+      .catch(() => setEpg([]))
+  }, [pid, live, req.id])
+
+  // ---------- progreso ----------
+  const position = offset + time
+  const saveProgress = useCallback(() => {
+    if (live || !position || position < 5) return
+    const total = duration || 0
+    if (total && position > total * 0.95) {
+      store.removeProgress(pid, req.kind, req.id)
+      return
+    }
+    store.saveProgress(pid, {
+      kind: req.kind,
+      id: req.id,
+      name: req.title,
+      icon: req.icon,
+      ext: req.ext,
+      position,
+      duration: total,
+      updated: Date.now(),
+      series: req.series,
+    })
+  }, [live, position, duration, pid, req])
+
+  const saveRef = useRef(saveProgress)
+  saveRef.current = saveProgress
+  useEffect(() => {
+    const t = setInterval(() => saveRef.current(), 5000)
+    return () => {
+      clearInterval(t)
+      saveRef.current()
+    }
+  }, [])
+
+  // ---------- controles ----------
+  const poke = useCallback(() => {
+    setControls(true)
+    window.clearTimeout(hideTimer.current)
+    hideTimer.current = window.setTimeout(() => {
+      if (!video.current?.paused) setControls(false)
+    }, 3500)
+  }, [])
+  useEffect(() => {
+    poke()
+    return () => window.clearTimeout(hideTimer.current)
+  }, [poke])
+
+  const toggle = () => {
+    const v = video.current
+    if (!v) return
+    if (v.paused) v.play().catch(() => {})
+    else v.pause()
+    poke()
+  }
+
+  const seekTo = (target: number) => {
+    const v = video.current
+    if (!v || live) return
+    target = Math.max(0, duration ? Math.min(target, duration - 1) : target)
+    if (mode === 'compat') {
+      const local = target - offset
+      // dentro de lo ya generado por ffmpeg: salto local; si no, reiniciamos desde ahí
+      const avail = v.seekable.length ? v.seekable.end(v.seekable.length - 1) : 0
+      if (local >= 0 && local <= avail) v.currentTime = local
+      else setStartAt(target)
+    } else {
+      v.currentTime = target
+    }
+    poke()
+  }
+
+  const fullscreen = () => {
+    const v = video.current as HTMLVideoElement & { webkitEnterFullscreen?: () => void }
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+    else if (wrap.current?.requestFullscreen) {
+      wrap.current
+        .requestFullscreen()
+        .then(() => (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> })?.lock?.('landscape').catch(() => {}))
+        .catch(() => v?.webkitEnterFullscreen?.())
+    } else v?.webkitEnterFullscreen?.()
+  }
+
+  const pip = () => {
+    const v = video.current
+    if (!v) return
+    if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {})
+    else v.requestPictureInPicture?.().catch(() => {})
+  }
+
+  // teclado (escritorio / TV)
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      if (e.key === ' ' || e.key === 'k') {
+        e.preventDefault()
+        toggle()
+      } else if (e.key === 'ArrowRight') seekTo(position + 10)
+      else if (e.key === 'ArrowLeft') seekTo(position - 10)
+      else if (e.key === 'f') fullscreen()
+      else if (e.key === 'Escape' && !document.fullscreenElement) onClose()
+    }
+    window.addEventListener('keydown', on)
+    return () => window.removeEventListener('keydown', on)
+  })
+
+  // enlace para reproductores externos (conexión directa al proveedor)
+  const directUrl = `${playlist.url.replace(/\/$/, '')}/${req.kind === 'movie' ? 'movie' : req.kind}/${playlist.username}/${playlist.password}/${req.id}.${live ? 'ts' : req.ext}`
+  const externalUrl = isIOS
+    ? `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(directUrl)}`
+    : /Android/.test(navigator.userAgent)
+      ? `intent:${directUrl}#Intent;package=org.videolan.vlc;type=video/*;end`
+      : directUrl
+
+  const now = Date.now() / 1000
+  const current = epg.find((e) => e.start && e.end && e.start <= now && e.end > now)
+  const upcoming = epg.find((e) => e.start && e.start > now)
+
+  const shownDuration = duration || (video.current && isFinite(video.current.duration) ? offset + video.current.duration : 0)
+
+  return (
+    <div
+      className={`player ${controls ? 'show-controls' : ''}`}
+      ref={wrap}
+      onMouseMove={poke}
+      onClick={(e) => {
+        if (e.target === e.currentTarget || (e.target as HTMLElement).tagName === 'VIDEO') {
+          if (controls) toggle()
+          else poke()
+        }
+      }}
+    >
+      <video
+        ref={video}
+        playsInline
+        autoPlay
+        preload="auto"
+        onPlay={() => setPlaying(true)}
+        onPause={() => {
+          setPlaying(false)
+          setControls(true)
+        }}
+        onWaiting={() => setWaiting(true)}
+        onPlaying={() => setWaiting(false)}
+        onCanPlay={() => setWaiting(false)}
+        onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration
+          if (!req.duration && isFinite(d) && mode === 'direct') setDuration(d)
+        }}
+        onEnded={() => {
+          setEnded(true)
+          store.removeProgress(pid, req.kind, req.id)
+          if (req.next) onNext(req.next)
+        }}
+        onError={(e) => {
+          if (hls.current) return
+          const err = e.currentTarget.error
+          const f = (e.currentTarget as HTMLVideoElement & { _fail?: (m: string) => void })._fail
+          f?.(describe(undefined, err?.code === 4 ? 'formato' : err?.message))
+        }}
+      />
+
+      {waiting && !error && <div className="player-spinner" />}
+
+      <div className="player-top">
+        <button className="icon-btn glass" onClick={onClose} aria-label="Cerrar">
+          <Icon name="back" />
+        </button>
+        <div className="player-title">
+          <strong>{title}</strong>
+          {req.subtitle && <span>{req.subtitle}</span>}
+          {current && (
+            <span>
+              Ahora: {current.title}
+              {upcoming ? ` · Después: ${upcoming.title}` : ''}
+            </span>
+          )}
+        </div>
+        <button
+          className={`icon-btn glass ${isFav ? 'accent' : ''}`}
+          aria-label="Favorito"
+          onClick={() =>
+            store.toggleFavorite(pid, {
+              kind: req.series ? 'series' : req.kind,
+              id: req.series ? req.series.id : req.id,
+              name: req.series ? req.series.name : req.title,
+              icon: req.series ? req.series.icon : req.icon,
+              ext: req.ext,
+            })
+          }
+        >
+          <Icon name="heart" fill={isFav} />
+        </button>
+      </div>
+
+      {error ? (
+        <div className="player-error">
+          <p>{error}</p>
+          <div className="row-buttons">
+            <button className="btn" onClick={() => setAttempt((a) => a + 1)}>
+              <Icon name="refresh" size={18} /> Reintentar
+            </button>
+            {!live && ffmpeg && mode === 'direct' && (
+              <button className="btn" onClick={() => setMode('compat')}>
+                Modo compatible
+              </button>
+            )}
+            <a className="btn" href={externalUrl}>
+              <Icon name="external" size={18} /> Abrir en VLC
+            </a>
+          </div>
+        </div>
+      ) : (
+        <div className="player-center">
+          {!live && (
+            <button className="icon-btn big glass" onClick={() => seekTo(position - 10)} aria-label="Retroceder 10 s">
+              <Icon name="rewind" size={28} />
+            </button>
+          )}
+          <button className="icon-btn huge glass" onClick={toggle} aria-label={playing ? 'Pausa' : 'Reproducir'}>
+            <Icon name={playing ? 'pause' : 'play'} size={36} fill />
+          </button>
+          {!live && (
+            <button className="icon-btn big glass" onClick={() => seekTo(position + 10)} aria-label="Avanzar 10 s">
+              <Icon name="forward" size={28} />
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="player-bottom">
+        {!live ? (
+          <div className="seek">
+            <span>{formatTime(position)}</span>
+            <input
+              type="range"
+              min={0}
+              max={shownDuration || 1}
+              step={1}
+              value={Math.min(position, shownDuration || 1)}
+              onChange={(e) => seekTo(Number(e.target.value))}
+              style={{ ['--p' as string]: `${shownDuration ? (position / shownDuration) * 100 : 0}%` }}
+            />
+            <span>{shownDuration ? formatTime(shownDuration) : '--:--'}</span>
+          </div>
+        ) : (
+          <div className="live-badge">● EN DIRECTO</div>
+        )}
+        <div className="player-actions">
+          {mode === 'compat' && <span className="muted small">Modo compatible</span>}
+          {req.next && (
+            <button className="btn small" onClick={() => onNext(req.next!)}>
+              <Icon name="next" size={16} fill /> Siguiente
+            </button>
+          )}
+          {'pictureInPictureEnabled' in document && (
+            <button className="icon-btn glass" onClick={pip} aria-label="Imagen en imagen">
+              <Icon name="pip" />
+            </button>
+          )}
+          <button className="icon-btn glass" onClick={fullscreen} aria-label="Pantalla completa">
+            <Icon name="expand" />
+          </button>
+        </div>
+      </div>
+
+      {ended && !req.next && (
+        <div className="player-error">
+          <p>Fin de la reproducción</p>
+          <button className="btn" onClick={onClose}>
+            Cerrar
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Pide el primer byte de la fuente para obtener el mensaje de error del servidor. */
+async function diagnose(src: string): Promise<string | null> {
+  try {
+    const r = await fetch(src, { headers: { Range: 'bytes=0-1' } })
+    if (r.ok) {
+      r.body?.cancel().catch(() => {})
+      return null
+    }
+    const body = await r.json().catch(() => null)
+    return body?.error ?? describe(r.status)
+  } catch {
+    return 'No hay conexión con el servidor CarlaTV.'
+  }
+}
+
+function describe(code?: number, detail?: string): string {
+  if (code === 502 || code === 511 || code === 403)
+    return 'El proveedor ha rechazado la conexión. Puede que otro dispositivo esté usando tu única conexión.'
+  if (code === 404) return 'Este contenido no está disponible en el servidor.'
+  if (detail === 'formato') return 'Tu navegador no puede reproducir este formato.'
+  return `No se pudo reproducir${detail ? ` (${detail})` : ''}.`
+}

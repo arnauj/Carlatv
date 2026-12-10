@@ -1,0 +1,228 @@
+import { useEffect, useState } from 'react'
+import { api, type Account } from '../api'
+import { Icon, playlistIcons } from '../components/Icon'
+import { useApp } from '../ctx'
+import { back, go } from '../router'
+import { store, useStore, type Playlist } from '../store'
+
+const LANGS = ['', 'ES', 'EN', 'FR', 'IT', 'DE', 'PT', 'AR', 'LAT']
+
+export function Settings() {
+  const { pid, ffmpeg } = useApp()
+  const playlists = useStore((s) => s.playlists)
+  const active = useStore((s) => s.active)
+  const settings = useStore((s) => s.settings)
+  const [account, setAccount] = useState<Account | null>(null)
+
+  useEffect(() => {
+    api.account(pid).then(setAccount).catch(() => setAccount(null))
+  }, [pid])
+
+  return (
+    <div className="view">
+      <header className="page-head with-back">
+        <button className="icon-btn glass" onClick={back} aria-label="Atrás">
+          <Icon name="back" />
+        </button>
+        <h1>Ajustes</h1>
+      </header>
+
+      <section className="card">
+        <h2>Listas</h2>
+        {playlists.map((p) => (
+          <div key={p.localId} className={`list-row ${p.localId === active ? 'on' : ''}`}>
+            <button className="list-main" onClick={() => store.setActive(p.localId)}>
+              <span className="pl-icon">
+                <Icon name={p.icon} />
+              </span>
+              <span>
+                <strong>{p.name}</strong>
+                <span className="muted small block">{p.url}</span>
+              </span>
+              {p.localId === active && <Icon name="check" className="accent-text" />}
+            </button>
+            <button className="icon-btn" onClick={() => go({ name: 'playlist', id: p.localId })} aria-label="Editar">
+              <Icon name="settings" size={18} />
+            </button>
+          </div>
+        ))}
+        <button className="btn ghost wide" onClick={() => go({ name: 'playlist' })}>
+          <Icon name="plus" size={18} /> Añadir lista
+        </button>
+        {account && (
+          <p className="muted small">
+            Cuenta: {account.status ?? '—'}
+            {account.exp_date ? ` · caduca el ${new Date(account.exp_date * 1000).toLocaleDateString('es')}` : ''}
+            {account.max_connections ? ` · ${account.max_connections} conexión(es) simultánea(s)` : ''}
+          </p>
+        )}
+      </section>
+
+      <section className="card">
+        <h2>Idioma del contenido</h2>
+        <p className="muted small">
+          Muestra solo las categorías que empiezan por este prefijo (por ejemplo «ES - Películas», «ES| Deportes»).
+        </p>
+        <div className="chips wrap">
+          {LANGS.map((l) => (
+            <button key={l || 'all'} className={`chip ${settings.lang === l ? 'on' : ''}`} onClick={() => store.setSettings({ lang: l })}>
+              {l || 'Todos'}
+            </button>
+          ))}
+          <input
+            className="chip-input"
+            placeholder="Otro…"
+            maxLength={6}
+            value={LANGS.includes(settings.lang) ? '' : settings.lang}
+            onChange={(e) => store.setSettings({ lang: e.target.value.toUpperCase().trim() })}
+          />
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>Reproducción</h2>
+        <label className="toggle">
+          <span>
+            <strong>Modo compatible siempre</strong>
+            <span className="muted small block">
+              Re-empaqueta el vídeo en el servidor con ffmpeg. Úsalo si las películas no se ven en tu dispositivo.
+              {!ffmpeg && ' (ffmpeg no está instalado en el servidor)'}
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={settings.forceCompat}
+            disabled={!ffmpeg}
+            onChange={(e) => store.setSettings({ forceCompat: e.target.checked })}
+          />
+        </label>
+      </section>
+
+      <section className="card">
+        <h2>Catálogo</h2>
+        <button
+          className="btn ghost wide"
+          onClick={async () => {
+            await Promise.all((['live', 'movie', 'series'] as const).map((k) => api.categories(pid, k, true)))
+            location.reload()
+          }}
+        >
+          <Icon name="refresh" size={18} /> Actualizar catálogo ahora
+        </button>
+        <p className="muted small">El servidor lo actualiza automáticamente cada 6 horas.</p>
+      </section>
+
+      <p className="muted small center pad">CarlaTV · PWA + Rust</p>
+    </div>
+  )
+}
+
+export function PlaylistForm({ id, first }: { id?: string; first?: boolean }) {
+  const existing = useStore((s) => s.playlists.find((p) => p.localId === id))
+  const [name, setName] = useState(existing?.name ?? 'IPTV Home')
+  const [icon, setIcon] = useState(existing?.icon ?? 'globe')
+  const [url, setUrl] = useState(existing?.url ?? '')
+  const [username, setUsername] = useState(existing?.username ?? '')
+  const [password, setPassword] = useState(existing?.password ?? '')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const valid = name.trim() && url.trim() && username.trim() && password.trim()
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!valid) return
+    setSaving(true)
+    setError(null)
+    try {
+      const r = await api.register({ url, username, password })
+      const p: Playlist = {
+        localId: existing?.localId ?? crypto.randomUUID?.() ?? String(Date.now()),
+        name: name.trim(),
+        icon,
+        url: url.trim(),
+        username: username.trim(),
+        password: password.trim(),
+        serverId: r.id,
+      }
+      store.savePlaylist(p)
+      go({ name: 'home' })
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className={`view ${first ? 'onboarding' : ''}`}>
+      <form className="sheet-form" onSubmit={save}>
+        <div className="form-head">
+          {!first && (
+            <button type="button" className="icon-btn round" onClick={back} aria-label="Atrás">
+              <Icon name="back" />
+            </button>
+          )}
+          <h1>{first ? 'Bienvenido a CarlaTV' : 'Configuración de la playlist'}</h1>
+        </div>
+        {first && <p className="muted">Introduce los datos de tu servidor Xtream Codes para empezar.</p>}
+
+        <label className="field">
+          <span>Nombra esta playlist</span>
+          <input value={name} onChange={(e) => setName(e.target.value)} />
+        </label>
+
+        <div className="field">
+          <span>Identifica con un icono</span>
+          <div className="icon-picker">
+            {playlistIcons.map((ic) => (
+              <button type="button" key={ic} className={ic === icon ? 'on' : ''} onClick={() => setIcon(ic)} aria-label={ic}>
+                <Icon name={ic} size={24} />
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <label className="field">
+          <span>URL al servidor Xtream</span>
+          <input
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="http://servidor.com:8080"
+            inputMode="url"
+            autoCapitalize="off"
+            autoCorrect="off"
+          />
+        </label>
+        <label className="field">
+          <span>Tu nombre de usuario</span>
+          <input value={username} onChange={(e) => setUsername(e.target.value)} autoCapitalize="off" autoCorrect="off" autoComplete="username" />
+        </label>
+        <label className="field">
+          <span>Tu contraseña</span>
+          <input value={password} onChange={(e) => setPassword(e.target.value)} autoCapitalize="off" autoCorrect="off" autoComplete="current-password" />
+        </label>
+
+        {error && <p className="form-error">{error}</p>}
+
+        <button className="btn primary wide big" disabled={!valid || saving}>
+          {saving ? 'Comprobando…' : 'Guardar'}
+        </button>
+
+        {existing && (
+          <button
+            type="button"
+            className="btn danger wide"
+            onClick={() => {
+              if (!confirm(`¿Eliminar la lista «${existing.name}»?`)) return
+              store.removePlaylist(existing.localId)
+              go({ name: 'home' })
+            }}
+          >
+            <Icon name="trash" size={18} /> Eliminar lista
+          </button>
+        )}
+      </form>
+    </div>
+  )
+}
