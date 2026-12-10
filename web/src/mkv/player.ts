@@ -2,7 +2,7 @@
 // lo re-empaqueta a MP4 fragmentado y lo pasa a (Managed)MediaSource.
 // Así funciona en iPhone (iOS 17.1+), donde Safari no abre .mkv.
 
-import { ClusterParser, HttpError, loadCues, openMkv, rangeFetch, type MkvInfo, type Sample, type Track } from './demux'
+import { ClusterParser, HttpError, loadCues, openMkv, openMkvStream, rangeFetch, type MkvInfo, type MkvStream, type Sample, type Track } from './demux'
 import { fragment, muxTrack, type FragSample, type MuxTrack } from './fmp4'
 
 type MS = typeof MediaSource
@@ -69,6 +69,15 @@ export class MkvPlayer {
   private onSeeking = () => this.seek(this.video.currentTime)
   /** salto sin índice: comprobamos dónde hemos caído y afinamos */
   private probe: { target: number; pos: number; iter: number } | null = null
+  /** modo flujo: el proveedor no deja pedir por partes (Range), se lee de principio a fin */
+  private streamMode = false
+  private opened: MkvStream | null = null
+  /** en modo flujo: descartamos hasta llegar a este instante */
+  private skipTo: number | null = null
+  /** último instante de vídeo analizado (cabeza de la descarga) */
+  private headPts = 0
+  /** tras descartar: el fotograma clave puede quedar justo después del instante pedido */
+  private jumpTo: number | null = null
 
   constructor(video: HTMLVideoElement, url: string, ev: MkvPlayerEvents) {
     this.video = video
@@ -85,8 +94,18 @@ export class MkvPlayer {
       await new Promise<void>((res) =>
         this.ms.readyState === 'open' ? res() : this.ms.addEventListener('sourceopen', () => res(), { once: true }),
       )
-      this.info = await openMkv(this.url)
-      if (this.destroyed) return
+      try {
+        this.info = await openMkv(this.url)
+      } catch (e) {
+        // Safari manda una comprobación previa (OPTIONS) por la cabecera Range y
+        // algunos proveedores la rechazan: probamos una petición normal.
+        if (!(e instanceof TypeError) && !(e instanceof HttpError && e.status === 200)) throw e
+        if (this.destroyed) return
+        this.opened = await openMkvStream(this.url)
+        this.info = this.opened.info
+        this.streamMode = true
+      }
+      if (this.destroyed) return this.opened?.reader.cancel().catch(() => {})
       if (!(this.info.duration > 0) && this.ev.durationHint) this.info.duration = this.ev.durationHint
       if (this.info.duration > 0) this.ms.duration = this.info.duration
 
@@ -145,6 +164,15 @@ export class MkvPlayer {
     this.lanes.forEach((l) => l.reset())
     for (const l of this.lanes) if (l.sb?.updating) l.sb.abort()
 
+    if (this.streamMode) {
+      this.skipTo = at > 0.5 ? at : null
+      this.jumpTo = null
+      this.headPts = 0
+      this.loop = this.feed(this.info.firstCluster, false, ctrl.signal, at).catch((e) => {
+        if (!ctrl.signal.aborted && !this.destroyed) this.ev.onError(describe(e))
+      })
+      return
+    }
     const { pos, sync } = this.probe && this.probe.target === at && this.probe.iter > 0 ? { pos: this.probe.pos, sync: true } : await this.positionFor(at)
     if (ctrl.signal.aborted) return
     this.probe = sync ? { target: at, pos, iter: this.probe?.target === at ? this.probe.iter : 0 } : null
@@ -155,13 +183,24 @@ export class MkvPlayer {
 
   private async feed(pos: number, sync: boolean, signal: AbortSignal, startAt: number) {
     const parser = new ClusterParser(this.info, pos, this.lanes.map((l) => l.track), (s) => this.onSample(s), sync)
-    const { res } = await rangeFetch(this.url, pos, null, signal)
-    const reader = res.body!.getReader()
+    let reader: ReadableStreamDefaultReader<Uint8Array>
+    let first: Uint8Array | null = null
+    if (this.streamMode) {
+      const s = this.opened ?? (await openMkvStream(this.url, signal))
+      this.opened = null
+      reader = s.reader
+      first = s.leftover
+    } else {
+      const { res } = await rangeFetch(this.url, pos, null, signal)
+      reader = res.body!.getReader()
+    }
+    if (signal.aborted) return void reader.cancel().catch(() => {})
     signal.addEventListener('abort', () => reader.cancel().catch(() => {}), { once: true })
     for (;;) {
       await this.waitForRoom(signal)
       if (signal.aborted) return
-      const { value, done } = await reader.read()
+      const { value, done } = first ? { value: first, done: false } : await reader.read()
+      first = null
       if (signal.aborted) return
       if (done) break
       parser.push(value)
@@ -235,6 +274,24 @@ export class MkvPlayer {
       }
     }
     if (lane.ignore) return
+    if (lane.track.type === 'video') this.headPts = Math.max(this.headPts, s.pts)
+    const skip = this.skipTo
+    if (skip !== null) {
+      if (lane.track.type === 'video') {
+        // guardamos sólo el GOP actual hasta alcanzar el instante pedido
+        if (s.key) lane.gop = [s]
+        else if (lane.gop.length) lane.gop.push(s)
+        if (s.pts >= skip && lane.gop.length) {
+          this.skipTo = null
+          if (lane.gop[0].pts > skip) this.jumpTo = lane.gop[0].pts
+        }
+        return
+      }
+      if (s.pts < skip - 0.5) {
+        if (!lane.mux && !this.ready && !lane.gop.length) lane.gop.push(s) // para conocer el códec
+        return
+      }
+    }
     if (lane.track.type === 'video') {
       if (s.key && lane.gop.length) this.flushGop(lane, s.pts)
       if (!lane.gop.length && !s.key) return // esperamos a un fotograma clave
@@ -252,7 +309,10 @@ export class MkvPlayer {
     const ts = lane.mux?.timescale ?? lane.track.sampleRate
     const per = lane.mux?.frameSamples || 1024
     const t = Math.round(s.pts * ts)
-    if (lane.nextDts === null || Math.abs(t - lane.nextDts) > ts * 0.15) lane.nextDts = t
+    if (lane.nextDts === null || Math.abs(t - lane.nextDts) > ts * 0.15) {
+      this.flush(lane) // un fragmento no puede tener saltos
+      lane.nextDts = t
+    }
     lane.pending.push({ data: s.data, dts: lane.nextDts, duration: per, cts: 0, key: true })
     lane.nextDts += per
     if (lane.pending.length >= 64) this.flush(lane)
@@ -299,7 +359,7 @@ export class MkvPlayer {
         a.sb = this.addBuffer(am)
         const held = a.gop
         a.gop = []
-        held.forEach((s) => this.pushAudio(a, s))
+        held.filter((s) => this.skipTo === null || s.pts >= this.skipTo - 0.5).forEach((s) => this.pushAudio(a, s))
       } else {
         this.ev.onWarning?.(`El audio (${a.track.codec.replace('A_', '')}) no es compatible con este dispositivo: se reproduce sin sonido. Prueba con VLC.`)
         this.lanes = [v]
@@ -317,7 +377,18 @@ export class MkvPlayer {
     return sb
   }
 
+  private checkJump() {
+    const j = this.jumpTo
+    if (j === null) return
+    if (this.video.currentTime > j + 1) this.jumpTo = null
+    else if (this.isBuffered(j + 0.1)) {
+      this.jumpTo = null
+      this.video.currentTime = j + 0.1
+    }
+  }
+
   private pump() {
+    this.checkJump()
     for (const l of this.lanes) {
       if (!l.sb || l.sb.updating || !l.queue.length || this.ms.readyState !== 'open') continue
       const next = l.queue[0]
@@ -379,6 +450,12 @@ export class MkvPlayer {
       }
     }
     clearTimeout(this.seekTimer)
+    // modo flujo hacia delante: seguimos descargando y descartamos hasta llegar
+    if (this.streamMode && !this.eof && this.ctrl && !this.ctrl.signal.aborted && t > this.headPts) {
+      this.skipTo = t
+      this.jumpTo = null
+      return
+    }
     this.seekTimer = window.setTimeout(() => {
       this.run(t).catch((e) => this.ev.onError(describe(e)))
     }, 150)
@@ -394,6 +471,6 @@ function describe(e: unknown): string {
     return e.message
   }
   if (e instanceof TypeError)
-    return 'El navegador no puede leer este vídeo del proveedor (redirige a una dirección http:// o no permite CORS). Ábrelo en VLC o usa un servidor CarlaTV.'
+    return 'El navegador no puede leer este vídeo del proveedor (redirige a una dirección http:// o no permite CORS). Ábrelo en VLC o Infuse, o usa un servidor CarlaTV.'
   return (e as Error)?.message ?? String(e)
 }

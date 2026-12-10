@@ -61,8 +61,20 @@ export async function rangeFetch(url: string, start: number, end: number | null,
 
 async function readAll(url: string, start: number, len: number): Promise<Uint8Array> {
   const { res } = await rangeFetch(url, start, start + len - 1)
-  const buf = new Uint8Array(await res.arrayBuffer())
-  return buf.subarray(0, len)
+  if (res.status === 206) return new Uint8Array(await res.arrayBuffer()).subarray(0, len)
+  // 200: el servidor manda el fichero entero; leemos sólo lo necesario
+  const reader = res.body!.getReader()
+  const out = new Uint8Array(len)
+  let n = 0
+  while (n < len) {
+    const { value, done } = await reader.read()
+    if (done) break
+    const take = Math.min(value.length, len - n)
+    out.set(value.subarray(0, take), n)
+    n += take
+  }
+  reader.cancel().catch(() => {})
+  return out.subarray(0, n)
 }
 
 // ---------- cabecera ----------
@@ -465,5 +477,87 @@ export class ClusterParser {
       const step = track.defaultDuration ? track.defaultDuration / 1000 : 0
       this.onSample({ track: track.number, pts: pts + i * step, key: key || track.type === 'audio', data })
     })
+  }
+}
+
+// ---------- modo flujo (sin Range) ----------
+
+export interface MkvStream {
+  info: MkvInfo
+  reader: ReadableStreamDefaultReader<Uint8Array>
+  /** bytes ya recibidos a partir de info.firstCluster */
+  leftover: Uint8Array
+}
+
+/**
+ * Abre el fichero con una petición GET normal (sin cabecera Range). Es una
+ * petición CORS "simple": no necesita OPTIONS previo, que algunos
+ * proveedores no aceptan. La cabecera se analiza del propio flujo y el
+ * lector queda listo para seguir con los clusters.
+ */
+export async function openMkvStream(url: string, signal?: AbortSignal): Promise<MkvStream> {
+  const res = await fetch(url, { signal })
+  if (!res.ok) throw new HttpError(res.status, `El servidor respondió ${res.status}`)
+  const total = Number(res.headers.get('content-length')) || null
+  const reader = res.body!.getReader()
+  let head = new Uint8Array(0)
+  const MAX = 32 * 1024 * 1024
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) throw new Error('El vídeo terminó antes de empezar')
+    const b = new Uint8Array(head.length + value.length)
+    b.set(head)
+    b.set(value, head.length)
+    head = b
+    const r = scanHead(head)
+    if (r) {
+      return { info: { ...r, size: total }, reader, leftover: head.subarray(r.firstCluster) }
+    }
+    if (head.length > MAX) throw new Error('Cabecera del vídeo demasiado grande')
+  }
+}
+
+/** Analiza la cabecera si ya contiene Info, Tracks y el inicio del primer cluster. */
+function scanHead(head: Uint8Array): Omit<MkvInfo, 'size'> | null {
+  const ebml = readHeader(head, 0)
+  if (!ebml) return null
+  if (ebml.id !== ID.EBML) throw new Error('No es un fichero Matroska')
+  const seg = readHeader(head, ebml.len + ebml.size)
+  if (!seg) return null
+  if (seg.id !== ID.Segment) throw new Error('Matroska sin Segment')
+  const segStart = ebml.len + ebml.size + seg.len
+  let timecodeScale = 1e6
+  let dur = 0
+  let tracks: Track[] | null = null
+  let cuesPos: number | null = null
+  let pos = segStart
+  for (;;) {
+    const h = readHeader(head, pos)
+    if (!h) return null
+    if (h.id === ID.Cluster) {
+      if (!tracks) throw new Error('No se encontraron las pistas del vídeo')
+      return { segStart, duration: (dur * timecodeScale) / 1e9, timecodeScale, tracks, firstCluster: pos, cuesPos }
+    }
+    if (h.size === UNKNOWN) throw new Error('Matroska no soportado')
+    const body = pos + h.len
+    if (body + h.size > head.length) return null
+    if (h.id === ID.Info)
+      for (const c of children(head, body, body + h.size)) {
+        if (c.id === ID.TimecodeScale) timecodeScale = readUint(head, c.pos, c.size)
+        if (c.id === ID.Duration) dur = readFloat(head, c.pos, c.size)
+      }
+    if (h.id === ID.Tracks) tracks = parseTracks(head, body, body + h.size)
+    if (h.id === ID.SeekHead)
+      for (const s of children(head, body, body + h.size)) {
+        if (s.id !== ID.Seek) continue
+        let sid = 0
+        let spos = 0
+        for (const x of children(head, s.pos, s.pos + s.size)) {
+          if (x.id === ID.SeekID) sid = readUint(head, x.pos, x.size)
+          if (x.id === ID.SeekPosition) spos = readUint(head, x.pos, x.size)
+        }
+        if (sid === ID.Cues) cuesPos = segStart + spos
+      }
+    pos = body + h.size
   }
 }
