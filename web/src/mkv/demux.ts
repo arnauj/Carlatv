@@ -483,6 +483,8 @@ export class ClusterParser {
 // ---------- modo flujo (sin Range) ----------
 
 export interface MkvStream {
+  /** dirección final tras las redirecciones */
+  finalUrl: string
   info: MkvInfo
   reader: ReadableStreamDefaultReader<Uint8Array>
   /** bytes ya recibidos a partir de info.firstCluster */
@@ -511,7 +513,7 @@ export async function openMkvStream(url: string, signal?: AbortSignal): Promise<
     head = b
     const r = scanHead(head)
     if (r) {
-      return { info: { ...r, size: total }, reader, leftover: head.subarray(r.firstCluster) }
+      return { finalUrl: res.url || url, info: { ...r, size: total }, reader, leftover: head.subarray(r.firstCluster) }
     }
     if (head.length > MAX) throw new Error('Cabecera del vídeo demasiado grande')
   }
@@ -560,4 +562,12 @@ function scanHead(head: Uint8Array): Omit<MkvInfo, 'size'> | null {
       }
     pos = body + h.size
   }
+}
+
+/** Sigue las redirecciones y devuelve la dirección final (sin descargar el fichero). */
+export async function resolveFinal(url: string): Promise<string> {
+  const res = await fetch(url)
+  res.body?.cancel().catch(() => {})
+  if (!res.ok) throw new HttpError(res.status, `El servidor respondió ${res.status}`)
+  return res.url || url
 }

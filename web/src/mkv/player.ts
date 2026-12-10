@@ -2,7 +2,7 @@
 // lo re-empaqueta a MP4 fragmentado y lo pasa a (Managed)MediaSource.
 // Así funciona en iPhone (iOS 17.1+), donde Safari no abre .mkv.
 
-import { ClusterParser, HttpError, loadCues, openMkv, openMkvStream, rangeFetch, type MkvInfo, type MkvStream, type Sample, type Track } from './demux'
+import { ClusterParser, HttpError, loadCues, openMkv, openMkvStream, rangeFetch, resolveFinal, type MkvInfo, type MkvStream, type Sample, type Track } from './demux'
 import { fragment, muxTrack, type FragSample, type MuxTrack } from './fmp4'
 
 type MS = typeof MediaSource
@@ -54,6 +54,10 @@ export interface MkvPlayerEvents {
 export class MkvPlayer {
   private video: HTMLVideoElement
   private url: string
+  /** dirección original (la del proveedor, antes de redirigir) */
+  private origUrl: string
+  /** ya hemos pedido una dirección nueva tras un fallo (el enlace temporal caduca) */
+  private reresolved = false
   private ev: MkvPlayerEvents
   private ms: MediaSource
   private objectUrl: string
@@ -82,6 +86,7 @@ export class MkvPlayer {
   constructor(video: HTMLVideoElement, url: string, ev: MkvPlayerEvents) {
     this.video = video
     this.url = url
+    this.origUrl = url
     this.ev = ev
     this.ms = new MSClass!()
     if ('ManagedMediaSource' in globalThis) video.disableRemotePlayback = true
@@ -104,6 +109,24 @@ export class MkvPlayer {
         this.opened = await openMkvStream(this.url)
         this.info = this.opened.info
         this.streamMode = true
+        // La comprobación previa falló en la dirección del proveedor, pero puede
+        // que el servidor al que redirige sí permita pedir por partes.
+        const final = this.opened.finalUrl
+        if (final !== this.url && !this.destroyed) {
+          await this.opened.reader.cancel().catch(() => {})
+          this.opened = null
+          await sleep(300)
+          try {
+            this.info = await openMkv(final)
+            this.url = final
+            this.streamMode = false
+          } catch {
+            if (this.destroyed) return
+            await sleep(500)
+            this.opened = await openMkvStream(this.origUrl)
+            this.info = this.opened.info
+          }
+        }
       }
       if (this.destroyed) return this.opened?.reader.cancel().catch(() => {})
       if (!(this.info.duration > 0) && this.ev.durationHint) this.info.duration = this.ev.durationHint
@@ -177,8 +200,21 @@ export class MkvPlayer {
     const { pos, sync } = this.probe && this.probe.target === at && this.probe.iter > 0 ? { pos: this.probe.pos, sync: true } : await this.positionFor(at)
     if (ctrl.signal.aborted) return
     this.probe = sync ? { target: at, pos, iter: this.probe?.target === at ? this.probe.iter : 0 } : null
-    this.loop = this.feed(pos, sync, ctrl.signal, at).catch((e) => {
-      if (!ctrl.signal.aborted && !this.destroyed) this.ev.onError(describe(e))
+    this.loop = this.feed(pos, sync, ctrl.signal, at).catch(async (e) => {
+      if (ctrl.signal.aborted || this.destroyed) return
+      // el enlace temporal del servidor de vídeo ha caducado: pedimos otro
+      if (this.url !== this.origUrl && !this.reresolved) {
+        this.reresolved = true
+        try {
+          this.url = await resolveFinal(this.origUrl)
+          const t = this.video.currentTime
+          setTimeout(() => this.run(t).catch((err) => this.ev.onError(describe(err))), 0)
+          return
+        } catch {
+          /* seguimos al error */
+        }
+      }
+      this.ev.onError(describe(e))
     })
   }
 
@@ -204,6 +240,7 @@ export class MkvPlayer {
       first = null
       if (signal.aborted) return
       if (done) break
+      this.reresolved = false
       parser.push(value)
       if (!this.ready) await this.setup()
       this.pump()
@@ -465,7 +502,10 @@ export class MkvPlayer {
 
 /** El navegador no deja leer el vídeo: averiguamos por qué para dar un mensaje útil. */
 async function diagnoseBlocked(url: string): Promise<string> {
-  const tail = 'Para verlo aquí activa el relé de vídeo gratuito (Ajustes → Relé de vídeo), o ábrelo en VLC o Infuse.'
+  const tail =
+    location.protocol === 'https:'
+      ? 'Abre CarlaTV desde tu dirección http:// (por ejemplo en tu hosting) para verlo aquí, o ábrelo en VLC o Infuse.'
+      : 'Ábrelo en VLC o Infuse.'
   try {
     const r = await fetch(url, { redirect: 'manual' })
     r.body?.cancel().catch(() => {})

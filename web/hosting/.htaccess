@@ -1,0 +1,16 @@
+# CarlaTV en http:// (no redirigir a https: el vídeo del proveedor es http://)
+<IfModule mod_headers.c>
+  # index.html siempre fresco; los ficheros de assets/ llevan hash y pueden guardarse
+  <FilesMatch "\.(html|webmanifest)$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
+  <FilesMatch "^(sw\.js|workbox-.*\.js|registerSW\.js)$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
+</IfModule>
+<IfModule mod_expires.c>
+  ExpiresActive On
+  ExpiresByType application/javascript "access plus 1 year"
+  ExpiresByType text/css "access plus 1 year"
+</IfModule>
+AddType application/manifest+json .webmanifest

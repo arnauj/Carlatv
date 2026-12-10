@@ -1,0 +1,58 @@
+# Publica la PWA en un subdominio propio servido por http:// (por ejemplo en Hostalia).
+# Hace falta porque algunos proveedores redirigen el vídeo a un servidor http://
+# que el iPhone no deja leer desde una web HTTPS como GitHub Pages.
+#
+# Secretos del repositorio (Settings → Secrets and variables → Actions):
+#   FTP_SERVER    p. ej. ftp.tudominio.es
+#   FTP_USERNAME  usuario FTP
+#   FTP_PASSWORD  contraseña FTP
+#   FTP_DIR       carpeta del subdominio, acabada en / (p. ej. /iptv/)
+# Sin secretos, el workflow solo genera un .zip descargable para subirlo a mano.
+name: Hostalia (http)
+
+on:
+  push:
+    branches: [main]
+    paths: ['web/**', '.github/workflows/hostalia.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hostalia
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      FTP_SERVER: ${{ secrets.FTP_SERVER }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+        env:
+          VITE_BASE: /
+      - run: cp web/hosting/.htaccess web/dist/.htaccess
+      - uses: actions/upload-artifact@v4
+        with:
+          name: carlatv-web
+          path: web/dist
+          include-hidden-files: true
+      - name: Subir por FTP
+        if: env.FTP_SERVER != ''
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          local-dir: web/dist/
+          server-dir: ${{ secrets.FTP_DIR }}

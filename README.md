@@ -63,6 +63,14 @@ El servidor también sirve la propia web, así que puedes usarlo sin GitHub Page
 
 > **Repositorio privado:** GitHub Pages en repositorios privados necesita un plan de pago (Pro, Team o Enterprise). Con el plan gratuito tendrías que hacer público el repositorio. El código no contiene tus credenciales: se introducen en la app y se guardan solo en tu dispositivo. Ten en cuenta que la web publicada es accesible para cualquiera que tenga la URL, aunque sin tus datos no muestra nada.
 
+## Publicar en un subdominio http:// (Hostalia u otro hosting)
+
+Algunos proveedores redirigen el vídeo a un servidor que solo funciona por `http://`. Desde una web HTTPS (GitHub Pages) el iPhone lo bloquea; desde una web `http://` no hay contenido mixto y, si ese servidor envía `Access-Control-Allow-Origin` (el de pruebas sí), el `.mkv` se reproduce en el propio iPhone. La app detecta la dirección final tras la redirección y, si ese servidor admite `Range`, la usa para saltar al instante; si el enlace temporal caduca, pide otro.
+
+- El workflow `.github/workflows/hostalia.yml` construye la app para la raíz del subdominio (incluye `web/hosting/.htaccess`). Con los secretos `FTP_SERVER`, `FTP_USERNAME`, `FTP_PASSWORD` y `FTP_DIR` la sube por FTP; sin ellos deja un .zip (artefacto `carlatv-web`) para subirlo a mano.
+- El subdominio no debe redirigir a `https://` ni enviar HSTS.
+- Sin HTTPS no hay service worker: la app no funciona sin conexión ni se actualiza sola (siempre carga la última versión). En Android Chrome no se instala como app, solo como acceso directo; en iPhone «Añadir a pantalla de inicio» funciona.
+
 ## Relé de vídeo (Cloudflare Workers, gratis)
 
 Algunos proveedores redirigen el vídeo a un servidor `http://` sin CORS (por ejemplo `http://….vod42.ip5-st3.com`). Ningún navegador deja leerlo desde una web HTTPS como GitHub Pages. El relé (`web/src/relay/worker.js`) es un Cloudflare Worker que pide el vídeo, sigue la redirección y lo devuelve por HTTPS con CORS (incluye `Range` y reescritura de listas HLS). Se configura desde la app: Ajustes → «Relé de vídeo» genera el código con una clave propia, lo pegas en un Worker nuevo y guardas su dirección. Funciona solo si el proveedor no bloquea las IP de Cloudflare.
