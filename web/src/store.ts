@@ -38,6 +38,8 @@ export interface Settings {
   forceCompat: boolean
   /** Servidor CarlaTV opcional (Rust). Vacío = modo directo. */
   server: { url: string; token: string | null }
+  /** Relé de vídeo opcional (Cloudflare Worker) para proveedores que redirigen a http:// */
+  relay: { url: string; key: string }
 }
 
 interface State {
@@ -55,7 +57,7 @@ const defaults: State = {
   active: null,
   favorites: {},
   progress: {},
-  settings: { lang: '', sortMovies: 'added', sortSeries: 'added', forceCompat: false, server: { url: '', token: null } },
+  settings: { lang: '', sortMovies: 'added', sortSeries: 'added', forceCompat: false, server: { url: '', token: null }, relay: { url: '', key: '' } },
 }
 
 function load(): State {

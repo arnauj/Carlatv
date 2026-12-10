@@ -1,3 +1,4 @@
+import { getState } from '../store'
 import { ApiError, type Account, type Kind } from '../api'
 import { epg, movieInfo, seriesInfo, vNum, vStr } from './core'
 import { imageUrl } from './images'
@@ -14,6 +15,13 @@ interface Conn {
  * `http://`. Si la URL del proveedor es http (puerto 80 o sin puerto),
  * probamos su versión https; muchos paneles están detrás de Cloudflare.
  */
+/** Si hay relé configurado, el vídeo pasa por él (HTTPS + CORS). */
+export function relayUrl(url: string): string {
+  const r = getState().settings.relay
+  if (!r?.url || !r.key) return url
+  return `${r.url}/p?k=${encodeURIComponent(r.key)}&u=${encodeURIComponent(url)}`
+}
+
 function candidates(url: string): string[] {
   const base = normalizeServerUrl(url)
   if (location.protocol !== 'https:' || base.startsWith('https://')) return [base]
@@ -146,7 +154,8 @@ export class DirectBackend implements Backend {
 
   playUrl(pid: string, kind: Kind, id: number, ext: string) {
     const c = this.conn(pid)
-    return `${c.base}/${kind}/${encodeURIComponent(c.username)}/${encodeURIComponent(c.password)}/${id}.${ext}`
+    const url = `${c.base}/${kind}/${encodeURIComponent(c.username)}/${encodeURIComponent(c.password)}/${id}.${ext}`
+    return relayUrl(url)
   }
 
   async transcode(): Promise<{ url: string; start: number }> {

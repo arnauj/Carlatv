@@ -6,6 +6,7 @@ import { useApp } from '../ctx'
 import { back, go } from '../router'
 import { store, useStore, type Playlist } from '../store'
 import { appVersion, checkUpdate, forceReload } from '../update'
+import relayCode from '../relay/worker.js?raw'
 
 const LANGS = ['', 'ES', 'EN', 'FR', 'IT', 'DE', 'PT', 'AR', 'LAT']
 
@@ -115,6 +116,8 @@ export function Settings() {
         </button>
         <p className="muted small">El servidor lo actualiza automáticamente cada 6 horas.</p>
       </section>
+
+      {api.mode === 'direct' && <RelaySection />}
 
       <AppSection />
 
@@ -317,6 +320,100 @@ function AppSection() {
       <p className="muted small">
         {msg ?? `Versión ${appVersion}. «Forzar recarga» descarga la app de nuevo; tus listas y ajustes se conservan.`}
       </p>
+    </section>
+  )
+}
+
+function newKey() {
+  const b = crypto.getRandomValues(new Uint8Array(18))
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
+}
+
+function RelaySection() {
+  const relay = useStore((s) => s.settings.relay)
+  const [key] = useState(() => relay.key || newKey())
+  const [url, setUrl] = useState(relay.url)
+  const [msg, setMsg] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [showCode, setShowCode] = useState(false)
+  const code = relayCode.replace('__CARLATV_KEY__', key)
+
+  const copy = async () => {
+    // guardamos la clave ya: si sales de Ajustes, el código copiado sigue valiendo
+    if (relay.key !== key) store.setSettings({ relay: { url: '', key } })
+    try {
+      await navigator.clipboard.writeText(code)
+      setMsg('Código copiado. Pégalo en Cloudflare (paso 2).')
+    } catch {
+      setShowCode(true)
+      setMsg('No se pudo copiar: selecciona el código de abajo y cópialo a mano.')
+    }
+  }
+
+  const save = async () => {
+    const base = url.trim().replace(/\/+$/, '')
+    if (!/^https:\/\//.test(base)) return setMsg('La dirección debe empezar por https://')
+    setBusy(true)
+    setMsg(null)
+    try {
+      const r = await fetch(`${base}/health?k=${encodeURIComponent(key)}`)
+      const t = await r.text()
+      if (r.status === 403) throw new Error('la clave no coincide: copia el código otra vez y vuelve a desplegarlo')
+      if (!t.startsWith('carlatv-relay')) throw new Error(`respuesta inesperada (${r.status})`)
+      store.setSettings({ relay: { url: base, key } })
+      setMsg('Relé activado. Los vídeos pasarán por él.')
+    } catch (e) {
+      setMsg(`No funciona: ${(e as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="card">
+      <h2>Relé de vídeo (gratis)</h2>
+      {relay.url ? (
+        <>
+          <p className="muted small">Activo: {relay.url}</p>
+          <button className="btn ghost wide" onClick={() => store.setSettings({ relay: { url: '', key: relay.key } })}>
+            Desactivar relé
+          </button>
+        </>
+      ) : (
+        <>
+          <p className="muted small">
+            Si tu proveedor envía los vídeos desde un servidor http://, el iPhone no deja verlos aquí. Un relé en
+            Cloudflare Workers (cuenta gratuita, 5 minutos) los pide por ti y los entrega por HTTPS.
+          </p>
+          <ol className="muted small steps">
+            <li>Pulsa «Copiar código del relé».</li>
+            <li>
+              Entra en <a href="https://dash.cloudflare.com/" target="_blank" rel="noreferrer">dash.cloudflare.com</a> →
+              Workers → Crear → «Hello World» → Desplegar → Editar código. Borra todo, pega el código y pulsa
+              Desplegar.
+            </li>
+            <li>Copia la dirección del Worker (https://….workers.dev), pégala abajo y pulsa «Probar y guardar».</li>
+          </ol>
+          <button className="btn ghost wide" onClick={copy}>
+            Copiar código del relé
+          </button>
+          {showCode && <textarea className="code-box" readOnly value={code} onFocus={(e) => e.currentTarget.select()} />}
+          <div className="search-field">
+            <input
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://carlatv.tu-usuario.workers.dev"
+              inputMode="url"
+              autoCapitalize="off"
+              autoCorrect="off"
+            />
+          </div>
+          <button className="btn wide" disabled={busy || !url.trim()} onClick={save}>
+            {busy ? 'Probando…' : 'Probar y guardar'}
+          </button>
+        </>
+      )}
+      {msg && <p className="muted small">{msg}</p>}
     </section>
   )
 }

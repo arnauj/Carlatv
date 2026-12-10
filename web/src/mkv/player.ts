@@ -465,7 +465,7 @@ export class MkvPlayer {
 
 /** El navegador no deja leer el vídeo: averiguamos por qué para dar un mensaje útil. */
 async function diagnoseBlocked(url: string): Promise<string> {
-  const tail = 'Ábrelo en VLC o Infuse, o usa un servidor CarlaTV en casa (Ajustes).'
+  const tail = 'Para verlo aquí activa el relé de vídeo gratuito (Ajustes → Relé de vídeo), o ábrelo en VLC o Infuse.'
   try {
     const r = await fetch(url, { redirect: 'manual' })
     r.body?.cancel().catch(() => {})

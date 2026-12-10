@@ -1371,3 +1371,25 @@ h2 {
   white-space: normal;
   color: #ffd166;
 }
+
+.steps {
+  margin: 0 0 12px;
+  padding-left: 20px;
+  display: grid;
+  gap: 6px;
+}
+.steps a {
+  color: inherit;
+  text-decoration: underline;
+}
+.code-box {
+  width: 100%;
+  height: 160px;
+  margin: 8px 0;
+  font: 11px/1.4 ui-monospace, monospace;
+  background: #000;
+  color: #ccc;
+  border: 1px solid #333;
+  border-radius: 8px;
+  padding: 8px;
+}
