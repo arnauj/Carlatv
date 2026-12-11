@@ -1,0 +1,32 @@
+// Conversor .mkv → HLS del hosting (hls.php, junto a la app en Hostalia).
+// AirPlay no puede enviar al Apple TV el .mkv que el iPhone convierte en el
+// navegador: le damos en su lugar esta lista HLS, que el Apple TV sí abre.
+
+let available: boolean | null = null
+let probing: Promise<boolean> | null = null
+
+/** Comprueba (una vez) si hls.php está publicado junto a la app. */
+export function probeHls(): Promise<boolean> {
+  if (available !== null) return Promise.resolve(available)
+  if (!probing) {
+    probing = fetch(new URL('hls.php?a=ping', location.href), { cache: 'no-store' })
+      .then(async (r) => r.ok && (await r.json()).hls === 1)
+      .catch(() => false)
+      .then((ok) => (available = ok))
+  }
+  return probing
+}
+
+/** Dirección HLS absoluta para un .mkv del proveedor, o null si no se puede. */
+export function hlsUrlFor(src: string): string | null {
+  if (!available) return null
+  let u: URL
+  try {
+    u = new URL(src)
+  } catch {
+    return null
+  }
+  if (!/^\/(movie|series)\/[^/]+\/[^/]+\/\d+\.mkv$/.test(u.pathname)) return null
+  const b64 = btoa(u.href).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return new URL(`hls.php?u=${b64}`, location.href).href
+}

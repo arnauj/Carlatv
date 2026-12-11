@@ -49,6 +49,8 @@ export interface MkvPlayerEvents {
   durationHint?: number | null
   onError: (message: string) => void
   onWarning?: (message: string) => void
+  /** lista HLS del mismo vídeo para AirPlay (el Apple TV no abre .mkv) */
+  airplayUrl?: string | null
 }
 
 export class MkvPlayer {
@@ -71,6 +73,21 @@ export class MkvPlayer {
   private eof = false
   private started = false
   private onSeeking = () => this.seek(this.video.currentTime)
+  /** se está viendo por AirPlay: el receptor descarga su propia copia */
+  private remote = false
+  private onWireless = () => {
+    const wireless = !!(this.video as HTMLVideoElement & { webkitCurrentPlaybackTargetIsWireless?: boolean }).webkitCurrentPlaybackTargetIsWireless
+    if (wireless && !this.remote) {
+      // el proveedor solo admite una conexión: dejamos de descargar aquí
+      this.remote = true
+      clearTimeout(this.seekTimer)
+      this.ctrl?.abort()
+    } else if (!wireless && this.remote) {
+      this.remote = false
+      const t = this.video.currentTime
+      this.run(t).catch((e) => this.ev.onError(describe(e)))
+    }
+  }
   /** salto sin índice: comprobamos dónde hemos caído y afinamos */
   private probe: { target: number; pos: number; iter: number } | null = null
   /** modo flujo: el proveedor no deja pedir por partes (Range), se lee de principio a fin */
@@ -89,9 +106,25 @@ export class MkvPlayer {
     this.origUrl = url
     this.ev = ev
     this.ms = new MSClass!()
-    if ('ManagedMediaSource' in globalThis) video.disableRemotePlayback = true
     this.objectUrl = URL.createObjectURL(this.ms)
-    video.src = this.objectUrl
+    if ('ManagedMediaSource' in globalThis && ev.airplayUrl) {
+      // Safari reproduce aquí la primera fuente y, al elegir AirPlay, pasa la
+      // segunda (HLS) al receptor.
+      video.removeAttribute('src')
+      video.disableRemotePlayback = false
+      const local = document.createElement('source')
+      local.type = 'video/mp4'
+      local.src = this.objectUrl
+      const remote = document.createElement('source')
+      remote.type = 'application/x-mpegURL'
+      remote.src = ev.airplayUrl
+      local.dataset.mkv = remote.dataset.mkv = '1'
+      video.append(local, remote)
+      video.load()
+    } else {
+      if ('ManagedMediaSource' in globalThis) video.disableRemotePlayback = true
+      video.src = this.objectUrl
+    }
   }
 
   async start(at = 0) {
@@ -140,6 +173,7 @@ export class MkvPlayer {
       this.lanes = [new Lane(video, 1), ...(audio ? [new Lane(audio, 2)] : [])]
 
       this.video.addEventListener('seeking', this.onSeeking)
+      this.video.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', this.onWireless)
       await this.run(at)
     } catch (e) {
       if (this.destroyed) return
@@ -152,7 +186,9 @@ export class MkvPlayer {
     this.video.disableRemotePlayback = false // vuelve a permitir AirPlay en otros vídeos
     this.ctrl?.abort()
     this.video.removeEventListener('seeking', this.onSeeking)
+    this.video.removeEventListener('webkitcurrentplaybacktargetiswirelesschanged', this.onWireless)
     try {
+      this.video.querySelectorAll('source[data-mkv]').forEach((s) => s.remove())
       this.video.removeAttribute('src')
       this.video.load()
     } catch {
@@ -182,7 +218,7 @@ export class MkvPlayer {
   private async run(at: number) {
     this.ctrl?.abort()
     await this.loop?.catch(() => {})
-    if (this.destroyed) return
+    if (this.destroyed || this.remote) return
     const ctrl = new AbortController()
     this.ctrl = ctrl
     this.eof = false
@@ -478,7 +514,7 @@ export class MkvPlayer {
 
   private seekTimer = 0
   private seek(t: number) {
-    if (!this.ready || this.destroyed || this.isBuffered(t)) return
+    if (!this.ready || this.destroyed || this.remote || this.isBuffered(t)) return
     // si sólo falta un poco por delante de lo descargado, dejamos que siga
     if (!this.eof && this.ctrl && !this.ctrl.signal.aborted) {
       const ahead = this.lanes[0].sb?.buffered

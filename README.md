@@ -71,6 +71,16 @@ Algunos proveedores redirigen el vídeo a un servidor que solo funciona por `htt
 - El subdominio no debe redirigir a `https://` ni enviar HSTS.
 - Sin HTTPS no hay service worker: la app no funciona sin conexión ni se actualiza sola (siempre carga la última versión). En Android Chrome no se instala como app, solo como acceso directo; en iPhone «Añadir a pantalla de inicio» funciona.
 
+### AirPlay de `.mkv` (hls.php)
+
+El Apple TV no abre `.mkv`, y el MP4 que el iPhone fabrica en el navegador no se puede enviar por AirPlay. `web/hosting/hls.php` (se publica junto a la app) lee el `.mkv` del proveedor por partes y lo ofrece como HLS con MP4 fragmentado, sin recodificar: `hls.php?u=<url en base64url>` devuelve la lista maestra, y de ahí `a=media`, `a=init` y `a=seg&n=N`. Usa el índice (Cues) para cortar en fotogramas clave cada ~6 s; si no lo hay, corta por tamaño.
+
+- Necesita PHP 8.1+ con curl. Guarda la cabecera y el índice de cada vídeo en la carpeta temporal del sistema y pide al proveedor de uno en uno (bloqueo por fichero), porque muchas cuentas solo admiten una conexión.
+- Solo acepta direcciones Xtream de vídeo (`/movie/…/N.mkv`, `/series/…/N.mkv`) y no IPs privadas. Para limitarlo a tu proveedor, crea `hls-config.php` con `<?php return ['hosts' => ['tu.proveedor.com']];`.
+- La app comprueba `hls.php?a=ping` al abrirse. Si existe, en Safari añade la lista HLS como segunda fuente del vídeo: el iPhone reproduce el `.mkv` convertido localmente y, al elegir AirPlay, Safari pasa la lista HLS al Apple TV. Mientras se ve en la tele, el iPhone deja de descargar.
+- El Apple TV no ejecuta JavaScript: cualquier protección antibots del hosting (pantallas «One moment, please…») tiene que estar desactivada para el subdominio.
+- El vídeo pasa dos veces por el hosting (entrada y salida): cuenta para el tráfico del plan.
+
 ## Relé de vídeo (Cloudflare Workers, gratis)
 
 Algunos proveedores redirigen el vídeo a un servidor `http://` sin CORS (por ejemplo `http://….vod42.ip5-st3.com`). Ningún navegador deja leerlo desde una web HTTPS como GitHub Pages. El relé (`web/src/relay/worker.js`) es un Cloudflare Worker que pide el vídeo, sigue la redirección y lo devuelve por HTTPS con CORS (incluye `Range` y reescritura de listas HLS). Se configura desde la app: Ajustes → «Relé de vídeo» genera el código con una clave propia, lo pegas en un Worker nuevo y guardas su dirección. Funciona solo si el proveedor no bloquea las IP de Cloudflare.

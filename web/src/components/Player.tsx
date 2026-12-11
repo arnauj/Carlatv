@@ -5,6 +5,7 @@ import { useApp, type PlayRequest } from '../ctx'
 import { store, useStore } from '../store'
 import { Icon } from './Icon'
 import { MkvPlayer, mseAvailable } from '../mkv/player'
+import { hlsUrlFor, probeHls } from '../hlsBridge'
 import { castLoad, castSeek, castStop, castToggle, initCast, onCast, requestCast, type CastState } from '../cast'
 
 /** direct: el navegador abre el fichero · compat: remux en el servidor · mse: remux .mkv en el propio navegador */
@@ -12,6 +13,7 @@ type Mode = 'direct' | 'compat' | 'mse'
 
 /** Hemos visto algún receptor AirPlay en esta sesión (en modo .mkv Safari no lo indica). */
 let airplaySeen = false
+if ('WebKitPlaybackTargetAvailabilityEvent' in window) probeHls()
 
 const isIOS =
   /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
@@ -81,6 +83,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   }, [])
   // ---------- AirPlay (Safari) ----------
   const airplaySupported = 'WebKitPlaybackTargetAvailabilityEvent' in window
+  /** dirección del .mkv que se reproduce (para su versión HLS en AirPlay) */
+  const currentSrcRef = useRef('')
   const [airplayAvail, setAirplayAvail] = useState(false)
   const [airplaying, setAirplaying] = useState(false)
   useEffect(() => {
@@ -100,7 +104,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     }
   }, [airplaySupported])
   const airplay = () => {
-    if (mode === 'mse') {
+    if (mode === 'mse' && !(currentSrcRef.current && hlsUrlFor(currentSrcRef.current))) {
       setNotice(
         'Este vídeo (.mkv) no se puede enviar por AirPlay: el Apple TV no abre ese formato. Usa «Duplicar pantalla» desde el Centro de control.',
       )
@@ -203,8 +207,10 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       setOffset(0)
       setNotice(null)
       currentSrc = api.playUrl(pid, req.kind, req.id, req.ext)
+      currentSrcRef.current = currentSrc
       mkv = new MkvPlayer(v, currentSrc, {
         durationHint: req.duration,
+        airplayUrl: airplaySupported ? hlsUrlFor(currentSrc) : null,
         onError: (m) => {
           if (!cancelled) {
             setError(m)
