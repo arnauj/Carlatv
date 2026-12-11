@@ -41,7 +41,7 @@ jobs:
         working-directory: web
         env:
           VITE_BASE: /
-      - run: cp web/hosting/.htaccess web/dist/.htaccess
+      - run: cp web/hosting/.htaccess web/dist/.htaccess && cp web/hosting/*.php web/dist/ 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         with:
           name: carlatv-web
