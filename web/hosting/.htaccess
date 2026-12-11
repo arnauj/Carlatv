@@ -1,4 +1,14 @@
 # CarlaTV en http:// (no redirigir a https: el vídeo del proveedor es http://)
+
+# Safari intenta abrir por https:// las webs que tienen certificado. Desde
+# https el iPhone bloquea el vídeo http:// del proveedor, así que lo
+# devolvemos a http:// (Safari acepta volver si el servidor lo pide).
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteCond %{HTTPS} on [OR]
+  RewriteCond %{HTTP:X-Forwarded-Proto} =https
+  RewriteRule ^ http://%{HTTP_HOST}%{REQUEST_URI} [R=302,L]
+</IfModule>
 <IfModule mod_headers.c>
   # index.html siempre fresco; los ficheros de assets/ llevan hash y pueden guardarse
   <FilesMatch "\.(html|webmanifest)$">
