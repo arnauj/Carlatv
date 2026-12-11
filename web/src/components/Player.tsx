@@ -5,6 +5,7 @@ import { useApp, type PlayRequest } from '../ctx'
 import { store, useStore } from '../store'
 import { Icon } from './Icon'
 import { MkvPlayer, mseAvailable } from '../mkv/player'
+import { castLoad, castSeek, castStop, castToggle, initCast, onCast, requestCast, type CastState } from '../cast'
 
 /** direct: el navegador abre el fichero · compat: remux en el servidor · mse: remux .mkv en el propio navegador */
 type Mode = 'direct' | 'compat' | 'mse'
@@ -57,10 +58,37 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
 
   const { title } = cleanTitle(req.title)
 
+  // ---------- Chromecast ----------
+  const [cast, setCast] = useState<CastState | null>(null)
+  const [castReady, setCastReady] = useState(false)
+  const casting = !!cast?.connected
+  const castTime = useRef(0)
+  const wasCasting = useRef(false)
+  useEffect(() => {
+    let off = () => {}
+    initCast().then((ok) => {
+      setCastReady(ok)
+      if (ok)
+        off = onCast((c) => {
+          if (c.connected && c.time > 0) castTime.current = c.time
+          setCast(c)
+        })
+    })
+    return () => off()
+  }, [])
+  /** última posición vista aquí (para empezar en la tele desde el mismo punto) */
+  const localPos = useRef(req.resume ?? 0)
+
   // ---------- carga de la fuente ----------
   useEffect(() => {
     const v = video.current
     if (!v) return
+    // enviando a la tele: no reproducimos aquí (y liberamos la única conexión)
+    if (casting) {
+      setError(null)
+      setWaiting(false)
+      return
+    }
     let cancelled = false
     setError(null)
     setWaiting(true)
@@ -181,7 +209,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       v.load()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pid, req.kind, req.id, req.ext, mode, startAt, attempt])
+  }, [pid, req.kind, req.id, req.ext, mode, startAt, attempt, casting])
 
   // al cerrar: liberar el remux en el servidor (límite de 1 conexión)
   useEffect(() => () => void api.stopTranscode(pid), [pid])
@@ -196,7 +224,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   }, [pid, live, req.id])
 
   // ---------- progreso ----------
-  const position = offset + time
+  const position = casting && cast ? cast.time : offset + time
+  if (!casting && position > 0) localPos.current = position
   const saveProgress = useCallback(() => {
     if (live || !position || position < 5) return
     const total = duration || 0
@@ -241,6 +270,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   }, [poke])
 
   const toggle = () => {
+    if (casting) return void castToggle()
     const v = video.current
     if (!v) return
     if (v.paused) v.play().catch(() => {})
@@ -249,6 +279,10 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   }
 
   const seekTo = (target: number) => {
+    if (casting) {
+      if (!live) castSeek(Math.max(0, duration ? Math.min(target, duration - 1) : target))
+      return
+    }
     const v = video.current
     if (!v || live) return
     target = Math.max(0, duration ? Math.min(target, duration - 1) : target)
@@ -305,11 +339,35 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       ? `intent:${directUrl}#Intent;package=org.videolan.vlc;type=video/*;end`
       : directUrl
 
+  // dirección que abre el propio Chromecast (conecta él con el proveedor)
+  const castExt = live ? 'm3u8' : req.ext
+  const castUrl =
+    api.mode === 'direct'
+      ? `${playlist.url.trim().replace(/\/+$/, '')}/${req.kind}/${encodeURIComponent(playlist.username)}/${encodeURIComponent(playlist.password)}/${req.id}.${castExt}`
+      : api.playUrl(pid, req.kind, req.id, castExt)
+  const castType =
+    castExt === 'm3u8' ? 'application/x-mpegurl' : castExt === 'mkv' ? 'video/x-matroska' : castExt === 'webm' ? 'video/webm' : 'video/mp4'
+
+  useEffect(() => {
+    if (casting) {
+      wasCasting.current = true
+      castTime.current = localPos.current
+      castLoad({ url: castUrl, contentType: castType, title, subtitle: req.subtitle, image: req.icon, live, startTime: localPos.current })
+        .then(() => setNotice(null))
+        .catch((e) => setNotice((e as Error).message))
+    } else if (wasCasting.current) {
+      // vuelta del televisor: seguimos aquí donde se quedó
+      wasCasting.current = false
+      if (!live && castTime.current > 0) setStartAt(castTime.current)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [casting, req.id])
+
   const now = Date.now() / 1000
   const current = epg.find((e) => e.start && e.end && e.start <= now && e.end > now)
   const upcoming = epg.find((e) => e.start && e.start > now)
 
-  const shownDuration = duration || (video.current && isFinite(video.current.duration) ? offset + video.current.duration : 0)
+  const shownDuration = (casting && cast?.duration) || duration || (video.current && isFinite(video.current.duration) ? offset + video.current.duration : 0)
 
   return (
     <div
@@ -354,7 +412,16 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         }}
       />
 
-      {waiting && !error && <div className="player-spinner" />}
+      {waiting && !error && !casting && <div className="player-spinner" />}
+      {casting && (
+        <div className="cast-banner">
+          <Icon name="cast" size={40} />
+          <strong>Reproduciendo en {cast?.device ?? 'el televisor'}</strong>
+          <button className="btn small" onClick={castStop}>
+            Dejar de enviar
+          </button>
+        </div>
+      )}
 
       <div className="player-top">
         <button className="icon-btn glass" onClick={onClose} aria-label="Cerrar">
@@ -417,8 +484,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
               <Icon name="rewind" size={28} />
             </button>
           )}
-          <button className="icon-btn huge glass" onClick={toggle} aria-label={playing ? 'Pausa' : 'Reproducir'}>
-            <Icon name={playing ? 'pause' : 'play'} size={36} fill />
+          <button className="icon-btn huge glass" onClick={toggle} aria-label={(casting ? cast?.playing : playing) ? 'Pausa' : 'Reproducir'}>
+            <Icon name={(casting ? cast?.playing : playing) ? 'pause' : 'play'} size={36} fill />
           </button>
           {!live && (
             <button className="icon-btn big glass" onClick={() => seekTo(position + 10)} aria-label="Avanzar 10 s">
@@ -454,7 +521,16 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
               <Icon name="next" size={16} fill /> Siguiente
             </button>
           )}
-          {'pictureInPictureEnabled' in document && (
+          {castReady && (cast?.available || casting) && (
+            <button
+              className={`icon-btn glass ${casting ? 'accent' : ''}`}
+              onClick={() => (casting ? castStop() : requestCast())}
+              aria-label={casting ? 'Dejar de enviar' : 'Enviar a Chromecast'}
+            >
+              <Icon name="cast" />
+            </button>
+          )}
+          {!casting && 'pictureInPictureEnabled' in document && (
             <button className="icon-btn glass" onClick={pip} aria-label="Imagen en imagen">
               <Icon name="pip" />
             </button>

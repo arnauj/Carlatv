@@ -1468,3 +1468,20 @@ h2 {
   border-radius: 8px;
   padding: 8px;
 }
+
+.cast-banner {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  padding-top: calc(var(--safe-top) + 72px);
+  background: radial-gradient(circle at 50% 30%, rgba(229, 72, 77, 0.18), #000 70%);
+  color: var(--text);
+  text-align: center;
+}
+.cast-banner svg {
+  color: var(--accent-2);
+}
