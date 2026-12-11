@@ -10,6 +10,9 @@ import { castLoad, castSeek, castStop, castToggle, initCast, onCast, requestCast
 /** direct: el navegador abre el fichero · compat: remux en el servidor · mse: remux .mkv en el propio navegador */
 type Mode = 'direct' | 'compat' | 'mse'
 
+/** Hemos visto algún receptor AirPlay en esta sesión (en modo .mkv Safari no lo indica). */
+let airplaySeen = false
+
 const isIOS =
   /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
 const nativeHls = () => document.createElement('video').canPlayType('application/vnd.apple.mpegurl') !== ''
@@ -76,6 +79,37 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     })
     return () => off()
   }, [])
+  // ---------- AirPlay (Safari) ----------
+  const airplaySupported = 'WebKitPlaybackTargetAvailabilityEvent' in window
+  const [airplayAvail, setAirplayAvail] = useState(false)
+  const [airplaying, setAirplaying] = useState(false)
+  useEffect(() => {
+    const v = video.current
+    if (!v || !airplaySupported) return
+    const avail = (e: Event) => {
+      const ok = (e as Event & { availability: string }).availability === 'available'
+      if (ok) airplaySeen = true
+      setAirplayAvail(ok)
+    }
+    const wireless = () => setAirplaying(!!(v as HTMLVideoElement & { webkitCurrentPlaybackTargetIsWireless?: boolean }).webkitCurrentPlaybackTargetIsWireless)
+    v.addEventListener('webkitplaybacktargetavailabilitychanged', avail)
+    v.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', wireless)
+    return () => {
+      v.removeEventListener('webkitplaybacktargetavailabilitychanged', avail)
+      v.removeEventListener('webkitcurrentplaybacktargetiswirelesschanged', wireless)
+    }
+  }, [airplaySupported])
+  const airplay = () => {
+    if (mode === 'mse') {
+      setNotice(
+        'Este vídeo (.mkv) no se puede enviar por AirPlay: el Apple TV no abre ese formato. Usa «Duplicar pantalla» desde el Centro de control.',
+      )
+      return
+    }
+    const v = video.current as (HTMLVideoElement & { webkitShowPlaybackTargetPicker?: () => void }) | null
+    v?.webkitShowPlaybackTargetPicker?.()
+  }
+
   /** última posición vista aquí (para empezar en la tele desde el mismo punto) */
   const localPos = useRef(req.resume ?? 0)
 
@@ -383,6 +417,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     >
       <video
         ref={video}
+        x-webkit-airplay="allow"
         playsInline
         autoPlay
         preload="auto"
@@ -413,6 +448,12 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       />
 
       {waiting && !error && !casting && <div className="player-spinner" />}
+      {airplaying && !casting && (
+        <div className="cast-banner">
+          <Icon name="airplay" size={40} />
+          <strong>Reproduciendo por AirPlay</strong>
+        </div>
+      )}
       {casting && (
         <div className="cast-banner">
           <Icon name="cast" size={40} />
@@ -519,6 +560,15 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           {req.next && (
             <button className="btn small" onClick={() => onNext(req.next!)}>
               <Icon name="next" size={16} fill /> Siguiente
+            </button>
+          )}
+          {airplaySupported && (airplayAvail || airplaying || (mode === 'mse' && airplaySeen)) && (
+            <button
+              className={`icon-btn glass ${airplaying ? 'accent' : ''}`}
+              onClick={airplay}
+              aria-label="AirPlay"
+            >
+              <Icon name="airplay" />
             </button>
           )}
           {castReady && (cast?.available || casting) && (

@@ -149,6 +149,7 @@ export class MkvPlayer {
 
   destroy() {
     this.destroyed = true
+    this.video.disableRemotePlayback = false // vuelve a permitir AirPlay en otros vídeos
     this.ctrl?.abort()
     this.video.removeEventListener('seeking', this.onSeeking)
     try {
