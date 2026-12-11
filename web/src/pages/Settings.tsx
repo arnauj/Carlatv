@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, type Account } from '../api'
 import { ServerBackend } from '../backend/server'
-import { Icon, playlistIcons } from '../components/Icon'
+import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
 import { back, go } from '../router'
 import { store, useStore, type Playlist } from '../store'
@@ -36,7 +36,7 @@ export function Settings() {
           <div key={p.localId} className={`list-row ${p.localId === active ? 'on' : ''}`}>
             <button className="list-main" onClick={() => store.setActive(p.localId)}>
               <span className="pl-icon">
-                <Icon name={p.icon} />
+                <Icon name="tv" />
               </span>
               <span>
                 <strong>{p.name}</strong>
@@ -188,15 +188,15 @@ function ServerSection() {
 
 export function PlaylistForm({ id, first }: { id?: string; first?: boolean }) {
   const existing = useStore((s) => s.playlists.find((p) => p.localId === id))
-  const [name, setName] = useState(existing?.name ?? 'IPTV Home')
-  const [icon, setIcon] = useState(existing?.icon ?? 'globe')
+  const [name, setName] = useState(existing?.name ?? '')
   const [url, setUrl] = useState(existing?.url ?? '')
   const [username, setUsername] = useState(existing?.username ?? '')
   const [password, setPassword] = useState(existing?.password ?? '')
+  const [showPass, setShowPass] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const valid = name.trim() && url.trim() && username.trim() && password.trim()
+  const valid = url.trim() && username.trim() && password.trim()
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -205,10 +205,16 @@ export function PlaylistForm({ id, first }: { id?: string; first?: boolean }) {
     setError(null)
     try {
       const r = await api.register({ url, username, password })
+      let fallback = 'Mi lista'
+      try {
+        fallback = new URL(/^https?:\/\//.test(url.trim()) ? url.trim() : `http://${url.trim()}`).hostname
+      } catch {
+        /* nombre por defecto */
+      }
       const p: Playlist = {
         localId: existing?.localId ?? crypto.randomUUID?.() ?? String(Date.now()),
-        name: name.trim(),
-        icon,
+        name: name.trim() || fallback,
+        icon: existing?.icon ?? 'tv',
         url: url.trim(),
         username: username.trim(),
         password: password.trim(),
@@ -224,59 +230,110 @@ export function PlaylistForm({ id, first }: { id?: string; first?: boolean }) {
   }
 
   return (
-    <div className={`view ${first ? 'onboarding' : ''}`}>
-      <form className="sheet-form" onSubmit={save}>
-        <div className="form-head">
-          {!first && (
-            <button type="button" className="icon-btn round" onClick={back} aria-label="Atrás">
+    <div className={`view onboard ${first ? 'is-first' : ''}`}>
+      <div className="login-glow" aria-hidden="true" />
+      <form className="login-form" onSubmit={save}>
+        {first ? (
+          <header className="login-hero">
+            <img className="login-logo" src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" />
+            <h1>CarlaTV</h1>
+            <p>Tu TV en directo, películas y series en un solo sitio.</p>
+            <div className="login-chips">
+              <span>
+                <Icon name="tv" size={16} /> TV en vivo
+              </span>
+              <span>
+                <Icon name="film" size={16} /> Películas
+              </span>
+              <span>
+                <Icon name="layers" size={16} /> Series
+              </span>
+            </div>
+          </header>
+        ) : (
+          <header className="page-head with-back">
+            <button type="button" className="icon-btn glass" onClick={back} aria-label="Atrás">
               <Icon name="back" />
             </button>
-          )}
-          <h1>{first ? 'Bienvenido a CarlaTV' : 'Configuración de la playlist'}</h1>
-        </div>
-        {first && <p className="muted">Introduce los datos de tu servidor Xtream Codes para empezar.</p>}
+            <h1>{existing ? 'Editar lista' : 'Nueva lista'}</h1>
+          </header>
+        )}
 
-        <label className="field">
-          <span>Nombra esta playlist</span>
-          <input value={name} onChange={(e) => setName(e.target.value)} />
-        </label>
+        <section className="login-card">
+          {first && <h2>Conecta tu lista</h2>}
+          <p className="muted small">Los datos de acceso Xtream Codes que te dio tu proveedor.</p>
 
-        <div className="field">
-          <span>Identifica con un icono</span>
-          <div className="icon-picker">
-            {playlistIcons.map((ic) => (
-              <button type="button" key={ic} className={ic === icon ? 'on' : ''} onClick={() => setIcon(ic)} aria-label={ic}>
-                <Icon name={ic} size={24} />
-              </button>
-            ))}
-          </div>
-        </div>
+          <label className="login-field">
+            <Icon name="link" size={20} />
+            <input
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="URL del servidor (http://…)"
+              aria-label="Servidor"
+              inputMode="url"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+            />
+          </label>
+          <label className="login-field">
+            <Icon name="user" size={20} />
+            <input
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="Usuario"
+              aria-label="Usuario"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              autoComplete="username"
+            />
+          </label>
+          <label className="login-field">
+            <Icon name="lock" size={20} />
+            <input
+              type={showPass ? 'text' : 'password'}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Contraseña"
+              aria-label="Contraseña"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              autoComplete="current-password"
+            />
+            <button
+              type="button"
+              className="login-eye"
+              onClick={() => setShowPass((v) => !v)}
+              aria-label={showPass ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+            >
+              <Icon name={showPass ? 'eye-off' : 'eye'} size={20} />
+            </button>
+          </label>
+          <label className="login-field">
+            <Icon name="tag" size={20} />
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Nombre de la lista (opcional)" aria-label="Nombre" />
+          </label>
 
-        <label className="field">
-          <span>URL al servidor Xtream</span>
-          <input
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="http://servidor.com:8080"
-            inputMode="url"
-            autoCapitalize="off"
-            autoCorrect="off"
-          />
-        </label>
-        <label className="field">
-          <span>Tu nombre de usuario</span>
-          <input value={username} onChange={(e) => setUsername(e.target.value)} autoCapitalize="off" autoCorrect="off" autoComplete="username" />
-        </label>
-        <label className="field">
-          <span>Tu contraseña</span>
-          <input value={password} onChange={(e) => setPassword(e.target.value)} autoCapitalize="off" autoCorrect="off" autoComplete="current-password" />
-        </label>
+          {error && <p className="login-error">{error}</p>}
 
-        {error && <p className="form-error">{error}</p>}
+          <button className="btn primary wide big" disabled={!valid || saving}>
+            {saving ? (
+              <>
+                <span className="btn-spinner" /> Conectando…
+              </>
+            ) : (
+              <>
+                {first ? 'Empezar' : 'Guardar'} <Icon name="arrow" size={20} />
+              </>
+            )}
+          </button>
+        </section>
 
-        <button className="btn primary wide big" disabled={!valid || saving}>
-          {saving ? 'Comprobando…' : 'Guardar'}
-        </button>
+        <p className="login-note muted small">
+          <Icon name="shield" size={16} /> Tus datos se guardan solo en este dispositivo.
+        </p>
 
         {existing && (
           <button

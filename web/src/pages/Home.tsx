@@ -52,7 +52,7 @@ export function Home({ visible }: { visible: boolean }) {
         <div>
           <p className="muted small">Lista</p>
           <h1 className="with-icon">
-            <Icon name={playlist.icon} size={26} /> {playlist.name}
+            {playlist.name}
           </h1>
         </div>
         <button className="icon-btn glass" onClick={() => go({ name: 'settings' })} aria-label="Ajustes">
