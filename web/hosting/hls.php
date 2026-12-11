@@ -41,6 +41,31 @@ function fail(int $code, string $msg): never
 }
 
 $action = $_GET['a'] ?? 'm3u8';
+
+// registro mínimo para diagnosticar (sin direcciones ni credenciales):
+// hls.php?a=log muestra las últimas peticiones
+function log_path(): string
+{
+    return sys_get_temp_dir() . '/carlatv-hls.log';
+}
+$T0 = microtime(true);
+if ($action !== 'log' && $action !== 'ping') {
+    register_shutdown_function(function () use ($action, $T0) {
+        $ua = substr(preg_replace('/[^\x20-\x7e]/', '', $_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 90);
+        $line = sprintf("%s %-5s %4s %3d %6.2fs %9d %s\n", date('H:i:s'), $action, $_GET['n'] ?? '', http_response_code(),
+            microtime(true) - $T0, (int) (headers_list() ? array_reduce(headers_list(), fn($c, $h) => stripos($h, 'Content-Length:') === 0 ? (int) trim(substr($h, 15)) : $c, 0) : 0), $ua);
+        $f = log_path();
+        if (@filesize($f) > 200000) @rename($f, $f . '.1');
+        @file_put_contents($f, $line, FILE_APPEND | LOCK_EX);
+    });
+}
+if ($action === 'log') {
+    header('Content-Type: text/plain; charset=utf-8');
+    header('Cache-Control: no-store');
+    $lines = @file(log_path()) ?: [];
+    echo implode('', array_slice($lines, -150));
+    exit;
+}
 if ($action === 'ping') {
     header('Content-Type: application/json');
     header('Cache-Control: no-store');

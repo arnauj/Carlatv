@@ -225,6 +225,17 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
             }
           },
           onWarning: (m) => !cancelled && setNotice(m),
+          onRemote: () => {
+            if (cancelled) return
+            setError(null)
+            setWaiting(false)
+            setAirplaying(true)
+          },
+          onLocalAgain: (t) => {
+            if (cancelled) return
+            setStartAt(t)
+            setAttempt((a) => a + 1)
+          },
         })
         mkv.start(startAt)
         v.play().catch(() => setWaiting(false))
@@ -458,7 +469,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           if (req.next) onNext(req.next)
         }}
         onError={(e) => {
-          if (hls.current) return
+          if (hls.current || airplayRef.current) return
           const err = e.currentTarget.error
           const f = (e.currentTarget as HTMLVideoElement & { _fail?: (m: string) => void })._fail
           f?.(describe(undefined, err?.code === 4 ? 'formato' : err?.message))

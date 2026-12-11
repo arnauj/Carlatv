@@ -51,6 +51,10 @@ export interface MkvPlayerEvents {
   onWarning?: (message: string) => void
   /** lista HLS del mismo vídeo para AirPlay (el Apple TV no abre .mkv) */
   airplayUrl?: string | null
+  /** Safari ha pasado el vídeo al Apple TV (con la lista HLS) */
+  onRemote?: () => void
+  /** vuelve al iPhone y la conversión local ya no sirve: hay que empezar otra en `t` */
+  onLocalAgain?: (t: number) => void
 }
 
 export class MkvPlayer {
@@ -75,17 +79,29 @@ export class MkvPlayer {
   private onSeeking = () => this.seek(this.video.currentTime)
   /** se está viendo por AirPlay: el receptor descarga su propia copia */
   private remote = false
+  private wireless() {
+    return !!(this.video as HTMLVideoElement & { webkitCurrentPlaybackTargetIsWireless?: boolean }).webkitCurrentPlaybackTargetIsWireless
+  }
+  /** el vídeo se está reproduciendo con la lista HLS (AirPlay) y no con la conversión local */
+  private switchedAway() {
+    if (!this.ev.airplayUrl) return false
+    return this.remote || this.wireless() || (!!this.video.currentSrc && this.video.currentSrc !== this.objectUrl)
+  }
+  private goRemote() {
+    if (this.remote || this.destroyed) return
+    // el proveedor solo admite una conexión: dejamos de descargar aquí
+    this.remote = true
+    clearTimeout(this.seekTimer)
+    this.ctrl?.abort()
+    this.ev.onRemote?.()
+  }
   private onWireless = () => {
-    const wireless = !!(this.video as HTMLVideoElement & { webkitCurrentPlaybackTargetIsWireless?: boolean }).webkitCurrentPlaybackTargetIsWireless
-    if (wireless && !this.remote) {
-      // el proveedor solo admite una conexión: dejamos de descargar aquí
-      this.remote = true
-      clearTimeout(this.seekTimer)
-      this.ctrl?.abort()
-    } else if (!wireless && this.remote) {
+    if (this.wireless()) this.goRemote()
+    else if (this.remote) {
       this.remote = false
       const t = this.video.currentTime
-      this.run(t).catch((e) => this.ev.onError(describe(e)))
+      if (this.ms.readyState === 'closed' || this.video.currentSrc !== this.objectUrl) this.ev.onLocalAgain?.(t)
+      else this.run(t).catch((e) => this.ev.onError(describe(e)))
     }
   }
   /** salto sin índice: comprobamos dónde hemos caído y afinamos */
@@ -104,8 +120,13 @@ export class MkvPlayer {
     this.video = video
     this.url = url
     this.origUrl = url
-    this.ev = ev
+    // al pasar a AirPlay Safari cierra la conversión local: sus errores no cuentan
+    this.ev = { ...ev, onError: (m) => (this.switchedAway() ? this.goRemote() : ev.onError(m)) }
     this.ms = new MSClass!()
+    video.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', this.onWireless)
+    this.ms.addEventListener('sourceclose', () => {
+      if (!this.destroyed && this.switchedAway()) this.goRemote()
+    })
     this.objectUrl = URL.createObjectURL(this.ms)
     if ('ManagedMediaSource' in globalThis && ev.airplayUrl) {
       // Safari reproduce aquí la primera fuente y, al elegir AirPlay, pasa la
@@ -128,6 +149,11 @@ export class MkvPlayer {
   }
 
   async start(at = 0) {
+    // ya estaba conectado a un Apple TV: Safari usa directamente la lista HLS
+    if (this.ev.airplayUrl && this.wireless()) {
+      this.goRemote()
+      return
+    }
     try {
       await new Promise<void>((res) =>
         this.ms.readyState === 'open' ? res() : this.ms.addEventListener('sourceopen', () => res(), { once: true }),
@@ -173,7 +199,6 @@ export class MkvPlayer {
       this.lanes = [new Lane(video, 1), ...(audio ? [new Lane(audio, 2)] : [])]
 
       this.video.addEventListener('seeking', this.onSeeking)
-      this.video.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', this.onWireless)
       await this.run(at)
     } catch (e) {
       if (this.destroyed) return
