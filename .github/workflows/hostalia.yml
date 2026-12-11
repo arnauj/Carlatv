@@ -2,7 +2,7 @@
 # Hace falta porque algunos proveedores redirigen el vídeo a un servidor http://
 # que el iPhone no deja leer desde una web HTTPS como GitHub Pages.
 #
-# Secretos del repositorio (Settings → Secrets and variables → Actions):
+# Secretos o variables del repositorio (Settings → Secrets and variables → Actions):
 #   FTP_SERVER    p. ej. ftp.tudominio.es
 #   FTP_USERNAME  usuario FTP
 #   FTP_PASSWORD  contraseña FTP
@@ -27,7 +27,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      FTP_SERVER: ${{ secrets.FTP_SERVER }}
+      FTP_SERVER: ${{ secrets.FTP_SERVER || vars.FTP_SERVER }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -51,8 +51,8 @@ jobs:
         if: env.FTP_SERVER != ''
         uses: SamKirkland/FTP-Deploy-Action@v4.3.5
         with:
-          server: ${{ secrets.FTP_SERVER }}
-          username: ${{ secrets.FTP_USERNAME }}
-          password: ${{ secrets.FTP_PASSWORD }}
+          server: ${{ secrets.FTP_SERVER || vars.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME || vars.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD || vars.FTP_PASSWORD }}
           local-dir: web/dist/
-          server-dir: ${{ secrets.FTP_DIR }}
+          server-dir: ${{ secrets.FTP_DIR || vars.FTP_DIR }}
