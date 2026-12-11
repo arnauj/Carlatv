@@ -17,6 +17,9 @@ export function probeHls(): Promise<boolean> {
   return probing
 }
 
+/** La comprobación ya ha terminado (con o sin conversor). */
+export const hlsKnown = () => available !== null
+
 /** Dirección HLS absoluta para un .mkv del proveedor, o null si no se puede. */
 export function hlsUrlFor(src: string): string | null {
   if (!available) return null

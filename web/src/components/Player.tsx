@@ -5,7 +5,7 @@ import { useApp, type PlayRequest } from '../ctx'
 import { store, useStore } from '../store'
 import { Icon } from './Icon'
 import { MkvPlayer, mseAvailable } from '../mkv/player'
-import { hlsUrlFor, probeHls } from '../hlsBridge'
+import { hlsKnown, hlsUrlFor, probeHls } from '../hlsBridge'
 import { castLoad, castSeek, castStop, castToggle, initCast, onCast, requestCast, type CastState } from '../cast'
 
 /** direct: el navegador abre el fichero · compat: remux en el servidor · mse: remux .mkv en el propio navegador */
@@ -85,6 +85,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const airplaySupported = 'WebKitPlaybackTargetAvailabilityEvent' in window
   /** dirección del .mkv que se reproduce (para su versión HLS en AirPlay) */
   const currentSrcRef = useRef('')
+  /** el .mkv en curso lleva su versión HLS para AirPlay */
+  const airplayRef = useRef(false)
   const [airplayAvail, setAirplayAvail] = useState(false)
   const [airplaying, setAirplaying] = useState(false)
   useEffect(() => {
@@ -104,7 +106,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     }
   }, [airplaySupported])
   const airplay = () => {
-    if (mode === 'mse' && !(currentSrcRef.current && hlsUrlFor(currentSrcRef.current))) {
+    if (mode === 'mse' && !airplayRef.current) {
       setNotice(
         'Este vídeo (.mkv) no se puede enviar por AirPlay: el Apple TV no abre ese formato. Usa «Duplicar pantalla» desde el Centro de control.',
       )
@@ -208,19 +210,29 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       setNotice(null)
       currentSrc = api.playUrl(pid, req.kind, req.id, req.ext)
       currentSrcRef.current = currentSrc
-      mkv = new MkvPlayer(v, currentSrc, {
-        durationHint: req.duration,
-        airplayUrl: airplaySupported ? hlsUrlFor(currentSrc) : null,
-        onError: (m) => {
-          if (!cancelled) {
-            setError(m)
-            setWaiting(false)
-          }
-        },
-        onWarning: (m) => !cancelled && setNotice(m),
-      })
-      mkv.start(startAt)
-      v.play().catch(() => setWaiting(false))
+      const src = currentSrc
+      const begin = () => {
+        if (cancelled) return
+        const airplayUrl = airplaySupported ? hlsUrlFor(src) : null
+        airplayRef.current = !!airplayUrl
+        mkv = new MkvPlayer(v, src, {
+          durationHint: req.duration,
+          airplayUrl,
+          onError: (m) => {
+            if (!cancelled) {
+              setError(m)
+              setWaiting(false)
+            }
+          },
+          onWarning: (m) => !cancelled && setNotice(m),
+        })
+        mkv.start(startAt)
+        v.play().catch(() => setWaiting(false))
+      }
+      // la versión para AirPlay tiene que estar desde el principio: sin ella
+      // Safari solo envía el sonido al Apple TV
+      if (!airplaySupported || hlsKnown()) begin()
+      else probeHls().then(begin)
     } else if (mode === 'direct') {
       setOffset(0)
       attach(api.playUrl(pid, req.kind, req.id, req.ext), req.ext === 'm3u8', startAt)
