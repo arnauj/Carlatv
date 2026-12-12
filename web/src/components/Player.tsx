@@ -165,7 +165,11 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       if (ok) airplaySeen = true
       setAirplayAvail(ok)
     }
-    const wireless = () => setAirplaying(!!(v as HTMLVideoElement & { webkitCurrentPlaybackTargetIsWireless?: boolean }).webkitCurrentPlaybackTargetIsWireless)
+    const wireless = () => {
+      const on = !!(v as HTMLVideoElement & { webkitCurrentPlaybackTargetIsWireless?: boolean }).webkitCurrentPlaybackTargetIsWireless
+      setAirplaying(on)
+      if (on) setAirPrep(null)
+    }
     v.addEventListener('webkitplaybacktargetavailabilitychanged', avail)
     v.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', wireless)
     return () => {
@@ -174,6 +178,13 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     }
   }, [airplaySupported])
   const mkvRef = useRef<MkvPlayer | null>(null)
+  const airplayUrlRef = useRef<string | null>(null)
+  /** preparando la versión para la tele (soltando antes la única conexión) */
+  const [airPrep, setAirPrep] = useState<null | 'working' | 'ready'>(null)
+  const showPicker = () => {
+    const v = video.current as (HTMLVideoElement & { webkitShowPlaybackTargetPicker?: () => void }) | null
+    v?.webkitShowPlaybackTargetPicker?.()
+  }
   const airplay = () => {
     if (mode === 'mse' && !airplayRef.current) {
       setNotice(
@@ -181,10 +192,28 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       )
       return
     }
-    // la cuenta solo admite una conexión: la soltamos ya para que la tele pueda usarla
-    if (mode === 'mse') mkvRef.current?.holdForAirplay()
-    const v = video.current as (HTMLVideoElement & { webkitShowPlaybackTargetPicker?: () => void }) | null
-    v?.webkitShowPlaybackTargetPicker?.()
+    if (mode === 'mse' && airplayUrlRef.current && !airplaying) {
+      // la cuenta solo admite una conexión y el proveedor tarda en soltarla:
+      // dejamos de descargar aquí y preparamos en el hosting la versión para
+      // la tele; cuando esté lista, se elige el televisor
+      mkvRef.current?.holdForAirplay(120000)
+      setAirPrep('working')
+      const ctl = new AbortController()
+      const t = setTimeout(() => ctl.abort(), 100000)
+      fetch(airplayUrlRef.current, { signal: ctl.signal })
+        .then((r) => {
+          if (!r.ok) throw new Error(String(r.status))
+          setAirPrep('ready')
+        })
+        .catch(() => {
+          setAirPrep(null)
+          mkvRef.current?.holdForAirplay(0)
+          setNotice('No se pudo preparar el vídeo para la tele: el proveedor sigue viendo tu conexión ocupada. Espera un minuto y vuelve a intentarlo.')
+        })
+        .finally(() => clearTimeout(t))
+      return
+    }
+    showPicker()
   }
 
   /** última posición vista aquí (para empezar en la tele desde el mismo punto) */
@@ -400,6 +429,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         if (cancelled) return
         const airplayUrl = airplaySupported ? hlsUrlFor(src) : null
         airplayRef.current = !!airplayUrl
+        airplayUrlRef.current = airplayUrl
         const showSub = (id: string) => {
           for (const [n, tt] of subTT.current) tt.mode = String(n) === id ? 'showing' : 'hidden'
         }
@@ -1550,6 +1580,39 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
               </button>
             </div>
             <ChannelList channels={channels} current={req.id} onPick={(c) => (c.id === req.id ? setChList(false) : zap(c))} />
+          </div>
+        </div>
+      )}
+
+      {airPrep && !airplaying && (
+        <div className="player-error air-prep" role="dialog" aria-label="AirPlay">
+          {airPrep === 'working' ? (
+            <>
+              <div className="player-spinner inline" />
+              <p>
+                Preparando el vídeo para la tele…
+                <br />
+                <span className="muted small">Tu cuenta solo admite una conexión: esperamos a que el proveedor suelte la del iPhone (hasta un minuto).</span>
+              </p>
+            </>
+          ) : (
+            <p>Listo. Elige tu televisor:</p>
+          )}
+          <div className="row-btns">
+            {airPrep === 'ready' && (
+              <button className="btn primary" onClick={showPicker}>
+                <Icon name="airplay" size={18} /> Elegir televisor
+              </button>
+            )}
+            <button
+              className="btn"
+              onClick={() => {
+                setAirPrep(null)
+                mkvRef.current?.holdForAirplay(0)
+              }}
+            >
+              Cancelar
+            </button>
           </div>
         </div>
       )}

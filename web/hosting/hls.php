@@ -150,7 +150,7 @@ final class Net
     {
         // la cuenta solo admite una conexión: si el iPhone aún está descargando
         // (justo al pasar a AirPlay), el proveedor nos rechaza un momento
-        $waits = [2, 3, 4, 5, 6, 7, 8];
+        $waits = [2, 3, 4, 5, 6, 8, 10, 12, 15];
         for ($i = 0; ; $i++) {
             $code = $this->tryResolve();
             if ($code === 200 || $code === 206) return;

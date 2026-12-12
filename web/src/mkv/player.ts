@@ -162,13 +162,13 @@ export class MkvPlayer {
   /** Antes de abrir el selector de AirPlay: soltamos la conexión con el proveedor
    *  (solo admite una) para que el receptor pueda usarla. Si no se elige nada,
    *  seguimos descargando al rato. */
-  holdForAirplay() {
+  holdForAirplay(ms = 15000) {
     if (this.remote || this.destroyed) return
-    this.ctrl?.abort()
+    if (ms > 0) this.ctrl?.abort()
     clearTimeout(this.holdTimer)
     this.holdTimer = window.setTimeout(() => {
       if (!this.remote && !this.destroyed && !this.wireless()) this.run(this.video.currentTime).catch((e) => this.ev.onError(describe(e)))
-    }, 15000)
+    }, ms)
   }
   private onWireless = () => {
     if (this.wireless()) this.goRemote()
