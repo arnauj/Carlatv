@@ -5,7 +5,6 @@ import { useApp, type PlayRequest } from '../ctx'
 import { store, useStore } from '../store'
 import { Icon } from './Icon'
 import { SeekBar } from './SeekBar'
-import { checkExit, countryName, HOME_COUNTRY } from '../vpn'
 import { ChannelRow } from './Cards'
 import { langCode, MkvPlayer, mseAvailable } from '../mkv/player'
 import {
@@ -603,21 +602,6 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [casting, req.id])
-
-  // ---------- aviso de VPN ----------
-  const vpnWarn = useStore((s) => s.settings.vpnWarn)
-  useEffect(() => {
-    if (!vpnWarn) return
-    let off = false
-    checkExit()
-      .then((e) => {
-        if (!off && e.country === HOME_COUNTRY) setNotice(`Sin VPN: tu conexión sale por ${countryName(e.country)}.`)
-      })
-      .catch(() => {})
-    return () => {
-      off = true
-    }
-  }, [vpnWarn])
 
   // ---------- siguiente episodio: cuenta atrás ----------
   useEffect(() => {

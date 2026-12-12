@@ -63,8 +63,6 @@ export interface Settings {
   subLang: string
   /** pasar solo al siguiente episodio */
   autoNext: boolean
-  /** avisar al reproducir si la conexión no sale por una VPN */
-  vpnWarn: boolean
 }
 
 interface State {
@@ -93,7 +91,7 @@ const defaults: State = {
   hidden: {},
   searches: [],
   cats: {},
-  settings: { lang: '', sortMovies: 'added', sortSeries: 'added', forceCompat: false, server: { url: '', token: null }, relay: { url: '', key: '' }, audioLang: 'es', subLang: '', autoNext: true, vpnWarn: false },
+  settings: { lang: '', sortMovies: 'added', sortSeries: 'added', forceCompat: false, server: { url: '', token: null }, relay: { url: '', key: '' }, audioLang: 'es', subLang: '', autoNext: true },
 }
 
 function load(): State {
