@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react'
-import { api, cleanTitle, formatTime, parseDuration, prettyDuration, type Episode, type MovieInfo, type SeriesInfo } from '../api'
-import { ErrorBox, Spinner, Thumb } from '../components/Cards'
+import { createPortal } from 'react-dom'
+import { api, cleanTitle, formatTime, parseDuration, prettyDuration, type Episode, type Item, type MovieInfo, type SeriesInfo } from '../api'
+import { ErrorBox, PosterCard, Row, Spinner, Thumb } from '../components/Cards'
+import { castPhotos, initials, splitCast, youtubeId } from '../people'
+import { seenSeries } from '../follows'
 import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
-import { back } from '../router'
+import { back, go } from '../router'
 import { itemKey, store, useStore } from '../store'
 import { episodeRequest, planSeries, shortEpTitle } from '../seriesPlan'
 
@@ -58,6 +61,102 @@ function Hero({ info, children }: { info: MovieInfo | SeriesInfo; children: Reac
   )
 }
 
+function Cast({ cast }: { cast: string | null }) {
+  const names = splitCast(cast)
+  const [photos, setPhotos] = useState<Record<string, string>>({})
+  useEffect(() => {
+    if (!names.length) return
+    let off = false
+    castPhotos(names).then((p) => !off && setPhotos(p))
+    return () => {
+      off = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cast])
+  if (!names.length) return null
+  return (
+    <section className="row cast-row">
+      <div className="row-head">
+        <h2>Reparto</h2>
+      </div>
+      <div className="row-scroll">
+        {names.map((n) => (
+          <a
+            key={n}
+            className="person"
+            href={`https://es.wikipedia.org/w/index.php?search=${encodeURIComponent(n)}`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <span className="person-photo">
+              {photos[n] ? <img src={photos[n]} alt="" loading="lazy" /> : <span>{initials(n)}</span>}
+            </span>
+            <span className="person-name">{n}</span>
+          </a>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+function Trailer({ id, onClose }: { id: string; onClose: () => void }) {
+  return createPortal(
+    <div className="trailer-backdrop" onClick={onClose}>
+      <div className="trailer-box" onClick={(e) => e.stopPropagation()}>
+        <button className="icon-btn glass trailer-close" onClick={onClose} aria-label="Cerrar">
+          <Icon name="close" />
+        </button>
+        <iframe
+          src={`https://www.youtube-nocookie.com/embed/${id}?autoplay=1&playsinline=1&rel=0`}
+          title="Tráiler"
+          allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+          allowFullScreen
+        />
+      </div>
+    </div>,
+    document.body,
+  )
+}
+
+export function TrailerButton({ trailer }: { trailer: string | null }) {
+  const [open, setOpen] = useState(false)
+  const id = youtubeId(trailer)
+  if (!id) return null
+  return (
+    <>
+      <button className="btn" onClick={() => setOpen(true)}>
+        <Icon name="play" size={16} fill /> Tráiler
+      </button>
+      {open && <Trailer id={id} onClose={() => setOpen(false)} />}
+    </>
+  )
+}
+
+function Similar({ kind, id, info }: { kind: 'movie' | 'series'; id: number; info: MovieInfo | SeriesInfo }) {
+  const { pid } = useApp()
+  const lang = useStore((s) => s.settings.lang)
+  const [items, setItems] = useState<Item[] | null>(null)
+  const year = Number(info.release?.slice(0, 4)) || null
+  useEffect(() => {
+    let off = false
+    api
+      .similar(pid, kind, id, info.genre, year, lang || undefined)
+      .then((l) => !off && setItems(l))
+      .catch(() => !off && setItems([]))
+    return () => {
+      off = true
+    }
+  }, [pid, kind, id, info.genre, year, lang])
+  if (!items?.length) return null
+  return (
+    <Row title="Más como esta">
+      {items.map((m) => (
+        <PosterCard key={m.id} item={m} onClick={() => go(kind === 'series' ? { name: 'show', id: m.id } : { name: 'movie', id: m.id })} />
+      ))}
+    </Row>
+  )
+}
+
 function Extra({ info }: { info: MovieInfo | SeriesInfo }) {
   return (
     <div className="detail-body">
@@ -66,16 +165,6 @@ function Extra({ info }: { info: MovieInfo | SeriesInfo }) {
         <p className="muted small">
           <strong>Dirección:</strong> {info.director}
         </p>
-      )}
-      {info.cast && (
-        <p className="muted small">
-          <strong>Reparto:</strong> {info.cast}
-        </p>
-      )}
-      {info.trailer && (
-        <a className="btn ghost" href={`https://www.youtube.com/watch?v=${info.trailer}`} target="_blank" rel="noreferrer">
-          <Icon name="external" size={16} /> Ver tráiler
-        </a>
       )}
     </div>
   )
@@ -144,10 +233,13 @@ export function MovieDetail({ id }: { id: number }) {
                   Desde el principio
                 </button>
               )}
+              <TrailerButton trailer={data.trailer} />
               <FavButton kind="movie" id={id} name={data.name ?? ''} icon={data.cover} />
             </div>
           </Hero>
           <Extra info={data} />
+          <Cast cast={data.cast} />
+          <Similar kind="movie" id={id} info={data} />
         </>
       )}
     </div>
@@ -160,6 +252,11 @@ export function SeriesDetail({ id }: { id: number }) {
   const progress = useStore((s) => s.progress[pid])
   const watched = useStore((s) => s.watched[pid])
   const [season, setSeason] = useState<number | null>(null)
+  const isFav = useStore((s) => !!s.favorites[pid]?.some((f) => f.kind === 'series' && f.id === id))
+  // seguida: lo nuevo ya está visto
+  useEffect(() => {
+    if (data && isFav) seenSeries(pid, data, id, data.cover)
+  }, [data, isFav, pid, id])
 
   const seenAt = (epId: number) => watched?.[itemKey('series', epId)]?.at
   const target = data ? planSeries(data, id, progress, watched) : null
@@ -186,10 +283,13 @@ export function SeriesDetail({ id }: { id: number }) {
                   <Icon name="play" size={18} fill /> {target.label}
                 </button>
               )}
+              <TrailerButton trailer={data.trailer} />
               <FavButton kind="series" id={id} name={data.name ?? ''} icon={data.cover} />
             </div>
+            {isFav && <p className="muted small follow-note"><Icon name="bell" size={14} /> En Mi lista: te avisaremos en Inicio cuando haya episodios nuevos.</p>}
           </Hero>
           <Extra info={data} />
+          <Cast cast={data.cast} />
 
           {data.seasons.length === 0 && <p className="muted center pad">Esta serie no tiene episodios.</p>}
           {data.seasons.length > 0 && (
@@ -271,6 +371,7 @@ export function SeriesDetail({ id }: { id: number }) {
               </div>
             </div>
           )}
+          <Similar kind="series" id={id} info={data} />
         </>
       )}
     </div>

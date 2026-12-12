@@ -67,6 +67,33 @@ export interface Settings {
   autoNext: boolean
 }
 
+/** Serie en «Mi lista»: avisamos cuando tenga episodios nuevos. */
+export interface Follow {
+  id: number
+  name: string
+  icon: string | null
+  /** episodios que tenía la última vez que la miramos */
+  episodes: number
+  /** marca de actualización del catálogo en esa revisión */
+  stamp: number
+  /** episodios nuevos sin abrir */
+  fresh: number
+  /** cuándo llegaron */
+  freshAt?: number
+  since: number
+}
+
+/** Aviso de un programa de TV. */
+export interface Reminder {
+  pid: string
+  channel: number
+  channelName: string
+  icon: string | null
+  title: string
+  start: number
+  end: number
+}
+
 interface State {
   playlists: Playlist[]
   active: string | null
@@ -81,6 +108,11 @@ interface State {
   cats: Record<string, string>
   /** filtros de Películas y Series (género, nota, años) */
   filters: Partial<Record<Kind | 'search', Filters>>
+  /** «Mi lista»: series seguidas, por lista */
+  follows: Record<string, Record<string, Follow>>
+  /** fin de la intro de cada serie (segundos), por lista */
+  intros: Record<string, Record<string, { start: number; end: number }>>
+  reminders: Reminder[]
   settings: Settings
 }
 
@@ -116,6 +148,9 @@ const defaults: State = {
   searches: [],
   cats: {},
   filters: {},
+  follows: {},
+  intros: {},
+  reminders: [],
   settings: { lang: '', sortMovies: 'added', sortSeries: 'added', sortSearch: '', forceCompat: false, server: { url: '', token: null }, relay: { url: '', key: '' }, audioLang: 'es', subLang: '', autoNext: true },
 }
 
@@ -251,6 +286,39 @@ export const store = {
       else delete cats[`${pid}:${kind}`]
       return { cats }
     })
+  },
+  follow(pid: string, f: Follow | null, id: number) {
+    set((s) => {
+      const m = { ...(s.follows[pid] ?? {}) }
+      if (f) m[id] = f
+      else delete m[id]
+      return { follows: { ...s.follows, [pid]: m } }
+    })
+  },
+  updateFollow(pid: string, id: number, patch: Partial<Follow>) {
+    set((s) => {
+      const cur = s.follows[pid]?.[id]
+      if (!cur) return {}
+      return { follows: { ...s.follows, [pid]: { ...s.follows[pid], [id]: { ...cur, ...patch } } } }
+    })
+  },
+  setIntro(pid: string, series: number, v: { start: number; end: number } | null) {
+    set((s) => {
+      const m = { ...(s.intros[pid] ?? {}) }
+      if (v) m[series] = v
+      else delete m[series]
+      return { intros: { ...s.intros, [pid]: m } }
+    })
+  },
+  addReminder(r: Reminder) {
+    set((s) => ({
+      reminders: [...s.reminders.filter((x) => !(x.pid === r.pid && x.channel === r.channel && x.start === r.start)), r]
+        .filter((x) => x.end > Date.now() / 1000)
+        .sort((a, b) => a.start - b.start),
+    }))
+  },
+  removeReminder(r: Pick<Reminder, 'pid' | 'channel' | 'start'>) {
+    set((s) => ({ reminders: s.reminders.filter((x) => !(x.pid === r.pid && x.channel === r.channel && x.start === r.start)) }))
   },
   removeProgress(pid: string, kind: Kind, id: number) {
     set((s) => {

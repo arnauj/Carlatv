@@ -38,6 +38,9 @@ const paths: Record<string, string> = {
   external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
   sort: 'M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4',
   filter: 'M4 6h16M7 12h10M10 18h4',
+  bell: 'M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0',
+  guide: 'M3 5h18v14H3zM3 10h18M9 10v9M15 10v9',
+  calendar: 'M4 5h16v16H4zM4 10h16M8 3v4M16 3v4',
   next: 'M5 4v16l10-8zM19 4v16',
   info: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7.5v.5',
   // iconos para identificar listas

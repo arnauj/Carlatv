@@ -72,6 +72,8 @@ export interface CItem {
   tmdb: string | null
   /** géneros normalizados (ids de GENRES) */
   genres: string[]
+  /** TV en vivo: días de archivo (0 = sin programas anteriores) */
+  archive: number
 }
 
 /** Géneros comunes, reconocidos en varios idiomas (y en nombres de categoría). */
@@ -137,6 +139,7 @@ export function buildCatalog(kind: Kind, rawCats: unknown, rawItems: unknown): C
         return t && t !== '0' ? t : null
       })(),
       genres: genresOf(vStr(r.genre)),
+      archive: vNum(r.tv_archive) === 1 ? (vNum(r.tv_archive_duration) ?? 1) : 0,
     })
   }
   if (kind === 'live') items.sort((a, b) => a.num - b.num)
@@ -257,7 +260,9 @@ export function sortItems(list: CItem[], sort?: string): CItem[] {
 }
 
 export function toItem(i: CItem, kind: Kind, img: (u: string | null) => string | null): Item {
-  return { id: i.id, kind, name: i.name, icon: img(i.icon), rating: i.rating, ext: i.ext, year: i.year, added: i.added }
+  const it: Item = { id: i.id, kind, name: i.name, icon: img(i.icon), rating: i.rating, ext: i.ext, year: i.year, added: i.added }
+  if (i.archive) it.archive = i.archive
+  return it
 }
 
 // ---------- fichas ----------
@@ -344,6 +349,7 @@ export function epg(raw: unknown): EpgEntry[] {
     description: b64utf8(vStr(e.description)),
     start: vNum(e.start_timestamp),
     end: vNum(e.stop_timestamp),
+    archive: vNum(e.has_archive) === 1 || undefined,
   }))
 }
 
@@ -441,4 +447,30 @@ export function homeRows(movies: Catalog, series: Catalog, lang: string | null |
     if (items.length >= 4) rows.push({ key: p.key, title: `Novedades en ${p.name}`, items })
   }
   return rows
+}
+
+// ---------- «Más como esta» ----------
+
+/** Títulos con géneros en común y años cercanos, de mejor a peor nota. */
+export function similarItems(cat: Catalog, id: number, genres: string[], year: number | null, lang?: string | null): CItem[] {
+  const self = cat.items.find((i) => i.id === id)
+  const gs = new Set([...genres, ...(self?.genres ?? [])])
+  const y = year ?? self?.year ?? null
+  const tmdb = self?.tmdb
+  const base = self ? normalize(self.name.replace(/\(.*$/, '')) : ''
+  const seen = new Set<string>()
+  const scored: { it: CItem; score: number }[] = []
+  for (const it of filterItems(cat, null, lang)) {
+    if (it.id === id || (tmdb && it.tmdb === tmdb)) continue
+    const shared = it.genres.filter((g) => gs.has(g)).length
+    if (gs.size && !shared) continue
+    // el mismo título en otra sección (4K, VOSE…) no cuenta
+    const key = it.tmdb ?? normalize(it.name.replace(/\(.*$/, ''))
+    if (seen.has(key) || (base && key === base)) continue
+    seen.add(key)
+    const dy = y && it.year ? Math.abs(y - it.year) : 8
+    const score = shared * 3 - Math.min(dy, 10) * 0.6 + (it.rating ?? 5) * 0.5
+    scored.push({ it, score })
+  }
+  return scored.sort((a, b) => b.score - a.score).slice(0, 20).map((s) => s.it)
 }

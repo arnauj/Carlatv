@@ -1,9 +1,10 @@
-import { useContext, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { cleanTitle, type Item } from '../api'
 import { Icon } from './Icon'
 import { Ctx } from '../ctx'
 import { useNowNext } from '../epgCache'
+import { cachedCheck, isIOSDevice, onLiveCheck } from '../liveCheck'
 
 /** Imagen con carga diferida y un marcador con iniciales si falla. */
 export function Thumb({ src, alt, contain }: { src: string | null; alt: string; contain?: boolean }) {
@@ -79,9 +80,12 @@ export function PosterCard({
   sub,
   onMenu,
   busy,
+  fresh,
 }: {
   item: Item
   onClick: () => void
+  /** resaltado (episodios nuevos) */
+  fresh?: boolean
   progress?: number
   /** texto bajo el título (en lugar del año) */
   sub?: string
@@ -92,7 +96,7 @@ export function PosterCard({
   const { title, tag } = cleanTitle(item.name)
   const press = useLongPress(onMenu, onClick)
   return (
-    <button className={`poster-card ${busy ? 'busy' : ''}`} {...press} title={item.name}>
+    <button className={`poster-card ${busy ? 'busy' : ''} ${fresh ? 'fresh' : ''}`} {...press} title={item.name}>
       <div className="poster">
         <Thumb src={item.icon} alt={item.name} />
         {item.rating ? (
@@ -235,10 +239,14 @@ export function ChannelCard({ item, onClick, active, guide = true }: { item: Ite
   const ctx = useContext(Ctx)
   const { ref, now, next } = useNowNext(ctx?.pid ?? '', item.id, guide && !!ctx)
   const pct = now?.start && now.end ? Math.min(100, Math.max(0, ((Date.now() / 1000 - now.start) / (now.end - now.start)) * 100)) : 0
+  // en el iPhone, marcamos los canales que ya sabemos que no se ven
+  const [, bump] = useState(0)
+  useEffect(() => (isIOSDevice ? onLiveCheck(() => bump((n) => n + 1)) : undefined), [])
+  const bad = isIOSDevice && ctx ? cachedCheck(ctx.pid, item.id)?.ios === false : false
   return (
     <button
       ref={ref}
-      className={`channel-strip ${active ? 'active' : ''}`}
+      className={`channel-strip ${active ? 'active' : ''} ${bad ? 'bad' : ''}`}
       onClick={onClick}
       title={item.name}
       style={{ ['--h' as string]: channelHue(item.name) }}
@@ -250,6 +258,12 @@ export function ChannelCard({ item, onClick, active, guide = true }: { item: Ite
         <span className="cs-now">
           <span className="cs-fill" style={{ width: `${pct}%` }} />
           <span className="cs-meta">
+            {bad && <span className="cs-bad">No se ve en iPhone</span>}
+            {!!item.archive && (
+              <span className="cs-arch" title={`Programas anteriores: ${item.archive} días`}>
+                ⟲ {item.archive} d
+              </span>
+            )}
             <span className="cs-name">{item.name.replace(/^[A-Za-z]{2,3}(-[A-Za-z]{2})?\s*[-|:]\s*/, '')}</span>
             {now?.start && <span className="cs-time">{hhmm(now.start)}</span>}
           </span>

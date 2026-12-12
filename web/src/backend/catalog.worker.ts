@@ -4,7 +4,7 @@
 // a las consultas de paginación y búsqueda.
 
 import type { Kind } from '../api'
-import { buildCatalog, filterItems, genreCounts, homeRows, ratingCounts, yearCounts, search, sortItems, toItem, type Catalog, type CItem } from './core'
+import { buildCatalog, filterItems, genreCounts, genresOf, homeRows, ratingCounts, similarItems, yearCounts, search, sortItems, toItem, type Catalog, type CItem } from './core'
 import { imageUrl } from './images'
 
 const TTL = 6 * 3600 * 1000
@@ -83,7 +83,7 @@ async function fetchCatalog(key: string, c: Creds, kind: Kind): Promise<Catalog>
 }
 
 async function catalog(pid: string, c: Creds, kind: Kind, refresh = false): Promise<Catalog> {
-  const key = `${pid}:${kind}:v3` // v3: géneros
+  const key = `${pid}:${kind}:v4` // v4: archivo de TV
   if (!refresh && memory.has(key)) return memory.get(key)!
   if (inflight.has(key)) return inflight.get(key)!
   const p = (async () => {
@@ -135,6 +135,8 @@ type Msg =
       sort?: string
     }
   | { op: 'home'; pid: string; creds: Creds; lang?: string }
+  | { op: 'similar'; pid: string; creds: Creds; kind: Kind; id: number; genre: string | null; year: number | null; lang?: string }
+  | { op: 'byIds'; pid: string; creds: Creds; kind: Kind; ids: number[] }
 
 async function handle(m: Msg): Promise<unknown> {
   switch (m.op) {
@@ -162,6 +164,15 @@ async function handle(m: Msg): Promise<unknown> {
     case 'home': {
       const [mv, sr] = await Promise.all([catalog(m.pid, m.creds, 'movie'), catalog(m.pid, m.creds, 'series')])
       return homeRows(mv, sr, m.lang, imageUrl)
+    }
+    case 'similar': {
+      const cat = await catalog(m.pid, m.creds, m.kind)
+      return similarItems(cat, m.id, genresOf(m.genre), m.year, m.lang).map((i) => toItem(i, m.kind, imageUrl))
+    }
+    case 'byIds': {
+      const cat = await catalog(m.pid, m.creds, m.kind)
+      const want = new Set(m.ids)
+      return cat.items.filter((i) => want.has(i.id)).map((i) => toItem(i, m.kind, imageUrl))
     }
     case 'search': {
       const kinds: Kind[] = ['live', 'movie', 'series']

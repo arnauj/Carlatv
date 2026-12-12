@@ -1,5 +1,5 @@
 import { getState } from '../store'
-import { ApiError, type Account, type Kind } from '../api'
+import { ApiError, type Account, type Item, type Kind } from '../api'
 import { epg, movieInfo, seriesInfo, vNum, vStr, type HomeRow } from './core'
 import { imageUrl } from './images'
 import { normalizeServerUrl, playlistId, type Backend, type Creds, type Facets, type SearchOpts } from './index'
@@ -8,6 +8,8 @@ interface Conn {
   base: string
   username: string
   password: string
+  /** zona horaria del panel: las grabaciones se piden con su hora local */
+  tz?: string
 }
 
 /**
@@ -109,6 +111,8 @@ export class DirectBackend implements Backend {
     const v = await this.call(pid, {})
     const info = (v?.user_info ?? {}) as Record<string, unknown>
     if (vNum(info.auth) !== 1) throw new ApiError(401, 'Usuario o contraseña incorrectos')
+    const tz = vStr((v?.server_info ?? {}).timezone)
+    if (tz) this.conn(pid).tz = tz
     return {
       status: vStr(info.status),
       exp_date: vNum(info.exp_date),
@@ -158,6 +162,43 @@ export class DirectBackend implements Backend {
 
   async epg(pid: string, id: number) {
     return epg(await this.call(pid, { action: 'get_short_epg', stream_id: String(id), limit: '6' }))
+  }
+
+  async guide(pid: string, id: number) {
+    return epg(await this.call(pid, { action: 'get_simple_data_table', stream_id: String(id) }))
+  }
+
+  timeshiftUrl(pid: string, id: number, start: number, minutes: number) {
+    const c = this.conn(pid)
+    let parts: Record<string, string>
+    try {
+      parts = Object.fromEntries(
+        new Intl.DateTimeFormat('en-GB', {
+          timeZone: c.tz || 'UTC',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hourCycle: 'h23',
+        })
+          .formatToParts(new Date(start * 1000))
+          .map((p) => [p.type, p.value]),
+      )
+    } catch {
+      return null
+    }
+    const when = `${parts.year}-${parts.month}-${parts.day}:${parts.hour}-${parts.minute}`
+    const url = `${c.base}/timeshift/${encodeURIComponent(c.username)}/${encodeURIComponent(c.password)}/${Math.max(1, Math.ceil(minutes))}/${when}/${id}.m3u8`
+    return relayUrl(url)
+  }
+
+  similar(pid: string, kind: Kind, id: number, genre: string | null, year: number | null, lang?: string) {
+    return this.rpc<Item[]>({ op: 'similar', pid, creds: this.creds(pid), kind, id, genre, year, lang })
+  }
+
+  byIds(pid: string, kind: Kind, ids: number[]) {
+    return this.rpc<Item[]>({ op: 'byIds', pid, creds: this.creds(pid), kind, ids })
   }
 
   playUrl(pid: string, kind: Kind, id: number, ext: string) {

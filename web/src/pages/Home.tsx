@@ -7,6 +7,8 @@ import { useApp } from '../ctx'
 import { go } from '../router'
 import { getState, store, useStore, type Progress, type SavedItem } from '../store'
 import { episodeRequest, planSeries } from '../seriesPlan'
+import { checkFollows } from '../follows'
+import { Reminders } from '../components/Reminders'
 
 const EMPTY: SavedItem[] = []
 
@@ -19,6 +21,7 @@ export function Home({ visible }: { visible: boolean }) {
   const progressMap = useStore((s) => s.progress[pid])
   const watchedMap = useStore((s) => s.watched[pid])
   const hiddenMap = useStore((s) => s.hidden[pid])
+  const follows = useStore((s) => s.follows[pid])
   const [movies, setMovies] = useState<Item[]>([])
   const [series, setSeries] = useState<Item[]>([])
   const [extra, setExtra] = useState<HomeRow[] | null>(null)
@@ -32,6 +35,9 @@ export function Home({ visible }: { visible: boolean }) {
     ]).then(() => setLoading(false))
     // top 10 y novedades por plataforma: necesitan los catálogos completos
     api.home(pid, lang || undefined).then(setExtra, () => setExtra([]))
+    // series de «Mi lista»: ¿hay episodios nuevos?
+    const t = setTimeout(() => checkFollows(pid), 4000)
+    return () => clearTimeout(t)
   }, [pid, lang, visible])
 
   const openItem = (m: Item) => go(m.kind === 'series' ? { name: 'show', id: m.id } : { name: 'movie', id: m.id })
@@ -107,7 +113,14 @@ export function Home({ visible }: { visible: boolean }) {
   }
 
   const favLive = favorites.filter((f) => f.kind === 'live')
-  const favVod = favorites.filter((f) => f.kind !== 'live')
+  const freshOf = (f: SavedItem) => (f.kind === 'series' ? (follows?.[f.id]?.fresh ?? 0) : 0)
+  // las series con episodios nuevos, primero
+  const favVod = favorites
+    .filter((f) => f.kind !== 'live')
+    .map((f, i) => ({ f, i, n: freshOf(f), at: follows?.[f.id]?.freshAt ?? 0 }))
+    .sort((a, b) => (b.n ? 1 : 0) - (a.n ? 1 : 0) || b.at - a.at || a.i - b.i)
+    .map((x) => x.f)
+  const fresh = favVod.filter((f) => freshOf(f) > 0)
 
   return (
     <div className="view" style={{ display: visible ? undefined : 'none' }}>
@@ -134,6 +147,25 @@ export function Home({ visible }: { visible: boolean }) {
           <Icon name="layers" size={26} /> Series
         </button>
       </nav>
+
+      <Reminders />
+
+      {fresh.length > 0 && (
+        <button className="fresh-banner" onClick={() => go({ name: 'show', id: fresh[0].id })}>
+          <Icon name="bell" size={20} />
+          <span>
+            <strong>{fresh.length === 1 ? 'Episodios nuevos' : `Episodios nuevos en ${fresh.length} series`}</strong>
+            <span className="muted small">
+              {fresh
+                .slice(0, 3)
+                .map((f) => `${cleanTitle(f.name).title} (${freshOf(f)})`)
+                .join(' · ')}
+              {fresh.length > 3 ? '…' : ''}
+            </span>
+          </span>
+          <Icon name="chevronRight" size={18} />
+        </button>
+      )}
 
       {continueList.length > 0 && (
         <Row title="Continuar viendo">
@@ -163,9 +195,18 @@ export function Home({ visible }: { visible: boolean }) {
 
       {favVod.length > 0 && (
         <Row title="Mi lista">
-          {favVod.map((f) => (
-            <PosterCard key={`${f.kind}${f.id}`} item={asItem(f)} onClick={() => openSaved(f)} />
-          ))}
+          {favVod.map((f) => {
+            const n = freshOf(f)
+            return (
+              <PosterCard
+                key={`${f.kind}${f.id}`}
+                item={asItem(f)}
+                sub={n ? `● ${n} ${n === 1 ? 'episodio nuevo' : 'episodios nuevos'}` : undefined}
+                fresh={n > 0}
+                onClick={() => openSaved(f)}
+              />
+            )
+          })}
         </Row>
       )}
 

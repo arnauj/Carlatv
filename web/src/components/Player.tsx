@@ -1,7 +1,7 @@
 import Hls from 'hls.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, cleanTitle, formatTime, type EpgEntry } from '../api'
-import { useApp, type PlayRequest } from '../ctx'
+import { useApp, type ChannelRef, type PlayRequest } from '../ctx'
 import { store, useStore } from '../store'
 import { Icon } from './Icon'
 import { SeekBar } from './SeekBar'
@@ -21,6 +21,7 @@ import {
   type TrackState,
 } from './tracks'
 import { hlsKnown, hlsUrlFor, probeHls } from '../hlsBridge'
+import { cachedCheck, checkLive, problemText, rememberCheck } from '../liveCheck'
 import { castLoad, castSeek, castStop, castToggle, initCast, onCast, requestCast, type CastState } from '../cast'
 
 /** direct: el navegador abre el fichero · compat: remux en el servidor · mse: remux .mkv en el propio navegador */
@@ -62,10 +63,12 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const hls = useRef<Hls | null>(null)
   const hideTimer = useRef<number>(0)
 
-  const live = req.kind === 'live'
-  const canMse = !live && ['mkv', 'webm'].includes(req.ext.toLowerCase()) && mseAvailable()
+  /** programa ya emitido de un canal: se ve como un vídeo (con barra de tiempo) */
+  const catchup = req.kind === 'live' ? req.catchup : undefined
+  const live = req.kind === 'live' && !catchup
+  const canMse = !catchup && !live && ['mkv', 'webm'].includes(req.ext.toLowerCase()) && mseAvailable()
   const initialMode: Mode =
-    !live && ffmpeg && (forceCompat || !directPlayable(req.ext))
+    !catchup && !live && ffmpeg && (forceCompat || !directPlayable(req.ext))
       ? 'compat'
       : canMse && !directPlayable(req.ext)
         ? 'mse'
@@ -82,6 +85,11 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   /** se oye pero no hay imagen: el iPhone no sabe decodificar el vídeo de esta señal */
   const [noVideo, setNoVideo] = useState(false)
   const [alts, setAlts] = useState<{ id: number; name: string; icon: string | null }[]>([])
+  /** canal que el iPhone no puede mostrar (analizado en el hosting) */
+  const [incompat, setIncompat] = useState<string[] | null>(null)
+  /** el usuario quiere intentarlo igualmente */
+  const [forceTry, setForceTry] = useState(false)
+  useEffect(() => setForceTry(false), [req.id])
   const [time, setTime] = useState(0)
   const [duration, setDuration] = useState(req.duration ?? 0)
   const [controls, setControls] = useState(true)
@@ -339,6 +347,15 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         setWaiting(false)
         return
       }
+      if (live && isIOS && !forceTry) {
+        const c = await checkLive(pid, req.id, currentSrc)
+        if (cancelled) return
+        if (c && !c.ios) {
+          setIncompat(c.problems)
+          setWaiting(false)
+          return
+        }
+      }
       let message = serverError ?? msg
       if (!serverError && api.mode === 'direct') {
         message =
@@ -353,7 +370,23 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
 
     let mkv: MkvPlayer | null = null
     if (live) {
-      attach(api.playUrl(pid, 'live', req.id, 'm3u8'), true, 0)
+      const url = api.playUrl(pid, 'live', req.id, 'm3u8')
+      setIncompat(null)
+      const known = isIOS && !forceTry ? cachedCheck(pid, req.id) : null
+      if (known && !known.ios) {
+        // ya sabemos que aquí no se ve: ni lo intentamos (y no gastamos la conexión)
+        setIncompat(known.problems)
+        setWaiting(false)
+      } else if (isIOS && !forceTry && !known && /\braw\b/i.test(req.title.normalize('NFKC'))) {
+        // las versiones «RAW» suelen fallar: lo comprobamos antes (unos segundos, solo la primera vez)
+        checkLive(pid, req.id, url).then((c) => {
+          if (cancelled) return
+          if (c && !c.ios) {
+            setIncompat(c.problems)
+            setWaiting(false)
+          } else attach(url, true, 0)
+        })
+      } else attach(url, true, 0)
     } else if (mode === 'mse') {
       setOffset(0)
       setNotice(null)
@@ -446,7 +479,15 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       else probeHls().then(begin)
     } else if (mode === 'direct') {
       setOffset(0)
-      attach(api.playUrl(pid, req.kind, req.id, req.ext), req.ext === 'm3u8', startAt)
+      if (catchup) {
+        const now = Date.now() / 1000
+        const mins = (Math.min(catchup.end, now - 60) - catchup.start) / 60
+        const url = mins > 0 ? api.timeshiftUrl(pid, req.id, catchup.start, mins) : null
+        if (!url) {
+          setError('Este programa no se puede ver: el proveedor no ofrece su grabación.')
+          setWaiting(false)
+        } else attach(url, true, startAt)
+      } else attach(api.playUrl(pid, req.kind, req.id, req.ext), req.ext === 'm3u8', startAt)
     } else {
       api
         .transcode(pid, { kind: req.kind, id: req.id, ext: req.ext, start: Math.max(0, Math.floor(startAt)) })
@@ -473,7 +514,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       v.load()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pid, req.kind, req.id, req.ext, mode, startAt, attempt, casting, audioPick])
+  }, [pid, req.kind, req.id, req.ext, mode, startAt, attempt, casting, audioPick, forceTry])
 
   // al cerrar: liberar el remux en el servidor (límite de 1 conexión)
   useEffect(() => () => void api.stopTranscode(pid), [pid])
@@ -576,12 +617,12 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   if (!casting && position > 0) localPos.current = position
   const watchedDone = useRef(false)
   const markWatched = useCallback(() => {
-    if (live || watchedDone.current) return
+    if (live || catchup || watchedDone.current) return
     watchedDone.current = true
     store.setWatched(pid, req.kind, req.id, true, req.series)
-  }, [live, pid, req])
+  }, [live, catchup, pid, req])
   const saveProgress = useCallback(() => {
-    if (live || !position || position < 5) return
+    if (live || catchup || !position || position < 5) return
     const total = duration || 0
     // los créditos no cuentan: a partir del 95 % lo damos por visto
     if (total && position > total * 0.95) return markWatched()
@@ -598,7 +639,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       series: req.series,
       sub: req.subtitle,
     })
-  }, [live, position, duration, pid, req, markWatched])
+  }, [live, catchup, position, duration, pid, req, markWatched])
 
   const saveRef = useRef(saveProgress)
   saveRef.current = saveProgress
@@ -838,12 +879,73 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     }
   }, [waiting, error, casting, pid, attempt])
 
+  // ---------- programas anteriores ----------
+  const [archList, setArchList] = useState(false)
+  const [archiveDays, setArchiveDays] = useState(req.archiveDays ?? channelsArchive(req))
+  useEffect(() => {
+    // abierto desde favoritos: miramos en el catálogo si el canal guarda programas
+    if (req.kind !== 'live' || req.archiveDays !== undefined || channelsArchive(req)) return
+    let off = false
+    api
+      .byIds(pid, 'live', [req.id])
+      .then((l) => !off && setArchiveDays(l[0]?.archive ?? 0))
+      .catch(() => {})
+    return () => {
+      off = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pid, req.id])
+  const channelReq = (): PlayRequest => ({
+    kind: 'live',
+    id: req.id,
+    ext: 'm3u8',
+    title: req.title,
+    icon: req.icon,
+    channels: req.channels,
+    archiveDays,
+  })
+  const watchProgram = (p: { start: number; end: number; title: string }) => onNext({ ...channelReq(), catchup: p })
+  const backToLive = () => onNext(channelReq())
+
+  // ---------- saltar la intro (se recuerda por serie) ----------
+  const seriesId = req.kind === 'series' ? req.series?.id : undefined
+  const intro = useStore((s) => (seriesId ? s.intros[pid]?.[seriesId] : undefined))
+  const [introToast, setIntroToast] = useState(0)
+  useEffect(() => {
+    if (!introToast) return
+    const t = setTimeout(() => setIntroToast(0), 7000)
+    return () => clearTimeout(t)
+  }, [introToast])
+
+  const showSkip =
+    !!seriesId &&
+    !casting &&
+    resuming === null &&
+    position >= 3 &&
+    (intro ? position >= Math.max(0, intro.start - 5) && position < intro.end - 2 : position < 300)
+  const skipIntro = () => {
+    if (!seriesId) return
+    if (intro) return seekTo(intro.end)
+    // la primera vez saltamos lo típico (85 s) y lo guardamos; se puede ajustar
+    const end = Math.round(position + 85)
+    store.setIntro(pid, seriesId, { start: Math.max(0, Math.round(position) - 5), end })
+    seekTo(end)
+    setIntroToast(Date.now())
+  }
+  const adjustIntro = (d: number) => {
+    if (!seriesId || !intro) return
+    const end = Math.max(intro.start + 10, intro.end + d)
+    store.setIntro(pid, seriesId, { ...intro, end })
+    seekTo(end)
+    setIntroToast(Date.now())
+  }
+
   // ---------- TV en vivo: cambiar de canal ----------
   const channels = live ? (req.channels ?? []) : []
   const chIdx = channels.findIndex((c) => c.id === req.id)
   const [chList, setChList] = useState(false)
   const zap = (c: { id: number; name: string; icon: string | null }) =>
-    onNext({ kind: 'live', id: c.id, ext: 'm3u8', title: c.name, icon: c.icon, channels: req.channels })
+    onNext({ kind: 'live', id: c.id, ext: 'm3u8', title: c.name, icon: c.icon, channels: req.channels, archiveDays: (c as ChannelRef).archive })
   const zapBy = (d: number) => {
     if (channels.length < 2) return
     const i = chIdx < 0 ? 0 : (chIdx + d + channels.length) % channels.length
@@ -889,7 +991,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   }, [req.id, attempt, mode, casting])
   const raw = live && /\braw\b/i.test(req.title.normalize('NFKC'))
   useEffect(() => {
-    if (!(noVideo || error) || !live) return
+    if (!(noVideo || error || incompat) || !live) return
     const key = channelKey(req.title)
     if (!key) return
     let off = false
@@ -904,7 +1006,11 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     return () => {
       off = true
     }
-  }, [noVideo, error, live, pid, req.id, req.title])
+  }, [noVideo, error, incompat, live, pid, req.id, req.title])
+  // solo se oye: lo apuntamos para avisar la próxima vez
+  useEffect(() => {
+    if (noVideo && live && isIOS) rememberCheck(pid, req.id, { ios: false, problems: ['imagen que el iPhone no muestra (solo se oye)'] })
+  }, [noVideo, live, pid, req.id])
   const altChips = alts.length > 0 && (
     <div className="chips alt-chips">
       {alts.map((c) => (
@@ -919,7 +1025,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const surfaceTap = (e: React.MouseEvent) => {
     const el = e.target as HTMLElement
     // cualquier sitio que no sea un botón, un enlace o un panel cuenta como «fuera»
-    if (el.closest('button, a, input, select, label, [role="dialog"], [role="slider"], .seekbar, .player-novideo, .player-error, .next-card')) return
+    if (el.closest('button, a, input, select, label, [role="dialog"], [role="slider"], .seekbar, .player-novideo, .player-error, .next-card, .skip-intro, .intro-toast')) return
     if (swiped.current) {
       swiped.current = false
       return
@@ -1072,6 +1178,11 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         <div className="player-title">
           <strong>{title}</strong>
           {req.subtitle && <span>{req.subtitle}</span>}
+          {catchup && (
+            <span>
+              ⟲ {catchup.title} · {dayLabel(catchup.start)} {hhmm(catchup.start)}
+            </span>
+          )}
           {notice && <span className="player-notice">{notice}</span>}
           {current && (
             <span>
@@ -1096,6 +1207,30 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           <Icon name="heart" fill={isFav} />
         </button>
       </div>
+
+      {incompat && !error && (
+        <div className="player-novideo incompat" onClick={(e) => e.stopPropagation()}>
+          <p>
+            <strong>Este canal no se puede ver en el iPhone.</strong> Esta versión emite con {problemText(incompat)}.{' '}
+            {alts.length ? 'Elige otra versión del mismo canal:' : 'Ábrelo en VLC o busca otra versión del canal.'}
+          </p>
+          {altChips}
+          <div className="row-buttons">
+            <a className="btn small" href={externalUrl}>
+              <Icon name="external" size={16} /> Abrir en VLC
+            </a>
+            <button
+              className="btn small"
+              onClick={() => {
+                setIncompat(null)
+                setForceTry(true)
+              }}
+            >
+              Intentar igualmente
+            </button>
+          </div>
+        </div>
+      )}
 
       {noVideo && !error && (
         <div className="player-novideo" onClick={(e) => e.stopPropagation()}>
@@ -1184,6 +1319,35 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         </div>
       )}
 
+      {showSkip && !error && (
+        <button className="skip-intro" onClick={skipIntro}>
+          Saltar intro <Icon name="forward" size={16} />
+        </button>
+      )}
+      {introToast > 0 && intro && (
+        <div className="intro-toast" role="status">
+          <span>Intro guardada para esta serie: termina en {formatTime(intro.end)}</span>
+          <div>
+            <button className="btn small" onClick={() => adjustIntro(-10)}>
+              −10 s
+            </button>
+            <button className="btn small" onClick={() => adjustIntro(10)}>
+              +10 s
+            </button>
+            <button
+              className="btn small ghost"
+              onClick={() => {
+                store.setIntro(pid, seriesId!, null)
+                setIntroToast(0)
+                seekTo(intro.start)
+              }}
+            >
+              Deshacer
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="player-bottom">
         {!live ? (
           <SeekBar position={position} duration={shownDuration} onSeek={seekTo} onActivity={poke} />
@@ -1193,6 +1357,16 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         <div className="player-actions">
           {mode === 'compat' && <span className="muted small">Modo compatible</span>}
           {mode === 'mse' && <span className="muted small">MKV → MP4</span>}
+          {live && archiveDays > 0 && (
+            <button className="btn small" onClick={() => setArchList(true)}>
+              <Icon name="rewind" size={16} /> Anteriores
+            </button>
+          )}
+          {catchup && (
+            <button className="btn small" onClick={backToLive}>
+              ● Directo
+            </button>
+          )}
           {live && channels.length > 1 && (
             <button className="btn small" onClick={() => setChList(true)}>
               <Icon name="tv" size={16} /> Canales
@@ -1347,12 +1521,34 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         </div>
       )}
 
+      {archList && (
+        <div className="track-backdrop side" onClick={() => setArchList(false)}>
+          <div className="ch-panel" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Programas anteriores">
+            <div className="ch-head">
+              <h3>Programas anteriores</h3>
+              <button className="icon-btn glass" onClick={() => setArchList(false)} aria-label="Cerrar">
+                <Icon name="close" />
+              </button>
+            </div>
+            <p className="muted small pad-x">Este canal guarda {archiveDays === 1 ? 'el último día' : `los últimos ${archiveDays} días`}.</p>
+            <ArchiveList pid={pid} id={req.id} current={catchup?.start} onPick={watchProgram} />
+          </div>
+        </div>
+      )}
+
       {ended && !req.next && (
         <div className="player-error">
-          <p>Fin de la reproducción</p>
-          <button className="btn" onClick={onClose}>
-            Cerrar
-          </button>
+          <p>{catchup ? 'Fin del programa' : 'Fin de la reproducción'}</p>
+          <div className="row-btns">
+            {catchup && (
+              <button className="btn primary" onClick={backToLive}>
+                ● Volver al directo
+              </button>
+            )}
+            <button className="btn" onClick={onClose}>
+              Cerrar
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -1368,6 +1564,79 @@ function describe(code?: number, detail?: string): string {
 }
 
 /** Lista de canales dentro del reproductor; se coloca en el canal actual. */
+function channelsArchive(r: PlayRequest): number {
+  return r.channels?.find((c) => c.id === r.id)?.archive ?? 0
+}
+
+const dayFmt = new Intl.DateTimeFormat('es-ES', { weekday: 'long', day: 'numeric', month: 'long' })
+const hourFmt = new Intl.DateTimeFormat('es-ES', { hour: '2-digit', minute: '2-digit' })
+export function dayLabel(ts: number): string {
+  const d = new Date(ts * 1000)
+  const today = new Date()
+  const diff = Math.round((new Date(today.toDateString()).getTime() - new Date(d.toDateString()).getTime()) / 86400000)
+  if (diff === 0) return 'Hoy'
+  if (diff === 1) return 'Ayer'
+  if (diff === -1) return 'Mañana'
+  const s = dayFmt.format(d)
+  return s[0].toUpperCase() + s.slice(1)
+}
+export const hhmm = (ts: number) => hourFmt.format(new Date(ts * 1000))
+
+/** Programas ya emitidos que guarda el proveedor (los más recientes primero). */
+function ArchiveList({
+  pid,
+  id,
+  current,
+  onPick,
+}: {
+  pid: string
+  id: number
+  current?: number
+  onPick: (p: { start: number; end: number; title: string }) => void
+}) {
+  const [list, setList] = useState<EpgEntry[] | null>(null)
+  const [err, setErr] = useState(false)
+  useEffect(() => {
+    api
+      .guide(pid, id)
+      .then(setList)
+      .catch(() => setErr(true))
+  }, [pid, id])
+  if (err) return <p className="muted pad">No se pudo cargar la guía del canal.</p>
+  if (!list) return <div className="player-spinner inline" />
+  const now = Date.now() / 1000
+  const past = list
+    .filter((e) => e.archive && e.start && e.end && e.start < now - 120)
+    .sort((a, b) => b.start! - a.start!)
+  if (!past.length) return <p className="muted pad">El proveedor no tiene grabaciones de este canal ahora mismo.</p>
+  let lastDay = ''
+  return (
+    <div className="ch-list arch-list">
+      {past.map((e) => {
+        const day = dayLabel(e.start!)
+        const head = day !== lastDay ? <div className="arch-day">{(lastDay = day)}</div> : null
+        const live = e.end! > now
+        return (
+          <div key={e.start}>
+            {head}
+            <button
+              className={`arch-row ${current === e.start ? 'on' : ''}`}
+              onClick={() => onPick({ start: e.start!, end: e.end!, title: e.title ?? 'Programa' })}
+            >
+              <span className="arch-time">{hhmm(e.start!)}</span>
+              <span className="arch-title">
+                {e.title ?? 'Programa'}
+                {live && <em> · en emisión, desde el inicio</em>}
+              </span>
+              <Icon name="play" size={16} fill />
+            </button>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 function ChannelList({
   channels,
   current,

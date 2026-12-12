@@ -11,6 +11,8 @@ export interface Item {
   ext: string | null
   year: number | null
   added: number
+  /** TV en vivo: días de programas anteriores que guarda el proveedor */
+  archive?: number
 }
 
 export interface Category {
@@ -62,6 +64,8 @@ export interface EpgEntry {
   description: string | null
   start: number | null
   end: number | null
+  /** el proveedor guarda la grabación (se puede ver después) */
+  archive?: boolean
 }
 
 export interface Account {

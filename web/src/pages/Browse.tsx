@@ -152,7 +152,7 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
   const open = (it: Item) => {
     if (kind === 'live') {
       setPlaying(it.id)
-      play({ kind: 'live', id: it.id, ext: 'm3u8', title: it.name, icon: it.icon, channels: items.map((c) => ({ id: c.id, name: c.name, icon: c.icon })) })
+      play({ kind: 'live', id: it.id, ext: 'm3u8', title: it.name, icon: it.icon, archiveDays: it.archive ?? 0, channels: items.map((c) => ({ id: c.id, name: c.name, icon: c.icon, archive: c.archive })) })
     } else if (kind === 'movie') go({ name: 'movie', id: it.id })
     else go({ name: 'show', id: it.id })
   }
@@ -166,6 +166,12 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
             <span className="ellipsis">{catName}</span>
             <Icon name="chevronDown" size={18} />
           </button>
+          {kind === 'live' && (
+            <button className="pill filter-pill" onClick={() => go({ name: 'guide' })}>
+              <Icon name="guide" size={16} />
+              <span>Guía</span>
+            </button>
+          )}
           {kind !== 'live' && (
             <button className={`pill filter-pill ${nf ? 'on' : ''}`} onClick={() => setFsheet(true)}>
               <Icon name="filter" size={16} />

@@ -7,6 +7,8 @@ import { Browse } from './pages/Browse'
 import { MovieDetail, SeriesDetail } from './pages/Detail'
 import { Home } from './pages/Home'
 import { Search } from './pages/Search'
+import { Guide } from './pages/Guide'
+import { ReminderToast } from './components/Reminders'
 import { PlaylistForm, Settings } from './pages/Settings'
 import { go, useRoute, type Route } from './router'
 import { store, useActivePlaylist, useStore } from './store'
@@ -145,12 +147,15 @@ export default function App() {
           {route.name === 'movie' && <MovieDetail id={route.id} />}
           {route.name === 'show' && <SeriesDetail id={route.id} />}
           {route.name === 'settings' && <Settings />}
+          {route.name === 'guide' && <Guide />}
         </main>
+
+        <ReminderToast />
 
         {playing && (
           <Suspense fallback={<div className="player"><div className="player-spinner" /></div>}>
           <Player
-            key={`${playing.kind}:${playing.id}`}
+            key={`${playing.kind}:${playing.id}:${playing.catchup?.start ?? ""}`}
             req={playing}
             onClose={closePlayer}
             onNext={(r) => setPlaying(r)}

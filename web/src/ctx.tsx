@@ -18,12 +18,17 @@ export interface PlayRequest {
   next?: PlayRequest
   /** TV en vivo: la lista desde la que se abrió (para cambiar de canal) */
   channels?: ChannelRef[]
+  /** TV en vivo: días de programas anteriores del canal */
+  archiveDays?: number
+  /** programa ya emitido (se ve como un vídeo, con barra de tiempo) */
+  catchup?: { start: number; end: number; title: string }
 }
 
 export interface ChannelRef {
   id: number
   name: string
   icon: string | null
+  archive?: number
 }
 
 export interface AppCtx {

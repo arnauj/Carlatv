@@ -98,6 +98,18 @@ export class ServerBackend implements Backend {
   epg(pid: string, id: number) {
     return this.req<Awaited<ReturnType<Backend['epg']>>>(`/p/${pid}/epg/${id}`)
   }
+  guide(pid: string, id: number) {
+    return this.epg(pid, id) // el servidor Rust solo da los próximos programas
+  }
+  timeshiftUrl() {
+    return null
+  }
+  async similar() {
+    return []
+  }
+  async byIds() {
+    return []
+  }
   playUrl(pid: string, kind: Kind, id: number, ext: string) {
     const k = this.token ? `?k=${encodeURIComponent(this.token)}` : ''
     return `${this.base}/api/p/${pid}/play/${kind}/${id}.${ext}${k}`

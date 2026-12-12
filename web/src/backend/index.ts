@@ -4,7 +4,7 @@
 //  * ServerBackend: a través del servidor CarlaTV en Rust (opcional), que
 //    añade el modo compatible (ffmpeg) y evita bloqueos de contenido mixto.
 
-import type { Account, Category, EpgEntry, Kind, MovieInfo, Page, SearchResult, SeriesInfo } from '../api'
+import type { Account, Category, EpgEntry, Item, Kind, MovieInfo, Page, SearchResult, SeriesInfo } from '../api'
 import type { HomeRow } from './core'
 export type { HomeRow } from './core'
 
@@ -59,6 +59,14 @@ export interface Backend {
   movie(pid: string, id: number): Promise<MovieInfo>
   series(pid: string, id: number): Promise<SeriesInfo>
   epg(pid: string, id: number): Promise<EpgEntry[]>
+  /** Guía completa de un canal (días anteriores y siguientes) */
+  guide(pid: string, id: number): Promise<EpgEntry[]>
+  /** URL de un programa ya emitido (canales con archivo) */
+  timeshiftUrl(pid: string, id: number, start: number, minutes: number): string | null
+  /** Parecidas: mismos géneros y años cercanos */
+  similar(pid: string, kind: Kind, id: number, genre: string | null, year: number | null, lang?: string): Promise<Item[]>
+  /** Elementos del catálogo por id (los que sigan existiendo) */
+  byIds(pid: string, kind: Kind, ids: number[]): Promise<Item[]>
   /** Géneros disponibles (con cuántos títulos) */
   genres(pid: string, kind: Kind, category?: string, lang?: string): Promise<Facets>
   /** Carruseles extra de Inicio (top 10, novedades por plataforma) */
@@ -97,6 +105,10 @@ export const api: Backend = {
   movie: (pid, id) => cur().movie(pid, id),
   series: (pid, id) => cur().series(pid, id),
   epg: (pid, id) => cur().epg(pid, id),
+  guide: (pid, id) => cur().guide(pid, id),
+  timeshiftUrl: (pid, id, s, m) => cur().timeshiftUrl(pid, id, s, m),
+  similar: (pid, k, id, g, y, l) => cur().similar(pid, k, id, g, y, l),
+  byIds: (pid, k, ids) => cur().byIds(pid, k, ids),
   home: (pid, l) => cur().home(pid, l),
   genres: (pid, k, c, l) => cur().genres(pid, k, c, l),
   playUrl: (pid, k, id, e) => cur().playUrl(pid, k, id, e),

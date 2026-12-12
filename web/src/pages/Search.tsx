@@ -202,7 +202,8 @@ export function Search({ visible }: { visible: boolean }) {
                           ext: 'm3u8',
                           title: it.name,
                           icon: it.icon,
-                          channels: res[k].items.map((c) => ({ id: c.id, name: c.name, icon: c.icon })),
+                          archiveDays: it.archive ?? 0,
+                          channels: res[k].items.map((c) => ({ id: c.id, name: c.name, icon: c.icon, archive: c.archive })),
                         })
                       }}
                     />
