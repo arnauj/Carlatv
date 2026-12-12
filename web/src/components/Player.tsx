@@ -179,6 +179,16 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   /** última posición vista aquí (para empezar en la tele desde el mismo punto) */
   const localPos = useRef(req.resume ?? 0)
 
+  // ---------- recuperación automática ----------
+  /** reconexiones seguidas sin que la reproducción se haya asentado */
+  const recoveries = useRef(0)
+  const recoverRef = useRef<(why: string, counted?: boolean) => void>(() => {})
+  /** recarga la fuente en el punto actual (en directo, en el momento actual) */
+  const recover = (why: string, counted = true) => recoverRef.current(why, counted)
+  /** en directo aguantamos cortes de hasta ~1,5 min; en vídeos, menos intentos */
+  const maxRecoveries = live ? 6 : 3
+  const backoff = (n: number) => [2000, 4000, 8000, 15000, 30000, 30000][n] ?? 30000
+
   // ---------- carga de la fuente ----------
   useEffect(() => {
     const v = video.current
@@ -251,11 +261,22 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
             upd()
           },
         }
+        let netErrs = 0
+        let mediaErrs = 0
+        h.on(Hls.Events.FRAG_BUFFERED, () => {
+          netErrs = 0
+        })
         h.on(Hls.Events.ERROR, (_e, data) => {
           if (!data.fatal) return
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && data.details !== 'manifestLoadError') h.startLoad()
-          else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) h.recoverMediaError()
-          else fail(describe(data.response?.code, data.details))
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && data.details !== 'manifestLoadError' && netErrs < 4) {
+            netErrs++
+            window.setTimeout(() => !cancelled && h.startLoad(), 1000 * netErrs)
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaErrs < 3) {
+            // la recomendación de hls.js: recuperar y, si vuelve a fallar, cambiar el códec de audio
+            mediaErrs++
+            if (mediaErrs === 2) h.swapAudioCodec()
+            h.recoverMediaError()
+          } else fail(describe(data.response?.code, data.details))
         })
         h.loadSource(src)
         h.attachMedia(v)
@@ -293,6 +314,13 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
 
     const fail = async (msg: string) => {
       if (cancelled) return
+      // en directo, un corte suele ser pasajero: reintentamos solos antes de mostrar el error
+      if (live && recoveries.current < maxRecoveries) {
+        setNotice(`Reconectando… (${recoveries.current + 1}/${maxRecoveries})`)
+        setWaiting(true)
+        window.setTimeout(() => !cancelled && recover('error'), backoff(recoveries.current))
+        return
+      }
       // ¿El servidor devolvió un error (proveedor caído, límite de conexiones...)?
       const serverError = await api.diagnose!(currentSrc)
       if (cancelled) return
@@ -449,6 +477,90 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
 
   // al cerrar: liberar el remux en el servidor (límite de 1 conexión)
   useEffect(() => () => void api.stopTranscode(pid), [pid])
+
+  recoverRef.current = (why, counted = true) => {
+    if (casting || airplaying) return
+    if (counted) {
+      if (recoveries.current >= maxRecoveries) {
+        setError(
+          live
+            ? 'Se ha cortado la emisión varias veces seguidas. Puede que el canal esté caído o que tu conexión esté en uso en otro dispositivo.'
+            : 'Se ha cortado la reproducción varias veces seguidas. Revisa la conexión y pulsa Reintentar.',
+        )
+        setWaiting(false)
+        return
+      }
+      recoveries.current++
+    }
+    setNotice(why === 'resume' ? null : `Reconectando… (${recoveries.current}/${maxRecoveries})`)
+    if (!live) setStartAt(localPos.current)
+    setAttempt((a) => a + 1)
+  }
+
+  // vigilante: si el vídeo debería avanzar y lleva un rato parado, se recarga
+  const progress = useRef({ t: -1, at: Date.now(), played: false })
+  useEffect(() => {
+    progress.current = { t: -1, at: Date.now(), played: false }
+  }, [req.id, attempt, mode])
+  useEffect(() => {
+    if (casting || airplaying) return
+    const iv = window.setInterval(() => {
+      const v = video.current
+      const p = progress.current
+      if (!v || error || ended || document.hidden) return (p.at = Date.now())
+      // pausado: no cuenta
+      if (v.paused) return (p.at = Date.now())
+      if (v.currentTime !== p.t) {
+        if (p.t >= 0 && v.currentTime > p.t) p.played = true
+        p.t = v.currentTime
+        p.at = Date.now()
+        // reproduciendo bien un rato: se reinicia el contador de reconexiones
+        if (p.played && recoveries.current && !v.paused) {
+          setNotice((n) => (n?.startsWith('Reconectando') ? null : n))
+          window.clearTimeout(settle.current)
+          settle.current = window.setTimeout(() => {
+            recoveries.current = 0
+            setNotice((n) => (n?.startsWith('Reconectando') ? null : n))
+          }, 20000)
+        }
+        return
+      }
+      // sin avanzar: el primer arranque puede tardar más (el proveedor tarda en servir)
+      const limit = !p.played ? 35000 : live ? 12000 : mode === 'mse' ? 30000 : 20000
+      if (Date.now() - p.at > limit) {
+        p.at = Date.now()
+        recover('stall')
+      }
+    }, 1000)
+    return () => window.clearInterval(iv)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [casting, airplaying, error, ended, waiting, live, mode])
+  const settle = useRef(0)
+  useEffect(() => () => window.clearTimeout(settle.current), [])
+
+  // al volver a la app tras un rato: el directo se habrá quedado atrás o colgado
+  useEffect(() => {
+    let hiddenAt = 0
+    const onVis = () => {
+      if (document.hidden) hiddenAt = Date.now()
+      else if (live && hiddenAt && Date.now() - hiddenAt > 20000 && !error) recover('resume', false)
+    }
+    // vuelve la red: si estaba esperando o con error, reintentamos
+    const onOnline = () => {
+      if (error || waiting) {
+        recoveries.current = 0
+        setError(null)
+        recover('online', false)
+      }
+    }
+    document.addEventListener('visibilitychange', onVis)
+    window.addEventListener('online', onOnline)
+    return () => {
+      document.removeEventListener('visibilitychange', onVis)
+      window.removeEventListener('online', onOnline)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live, error, waiting])
 
   // EPG de canales
   useEffect(() => {
@@ -900,6 +1012,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           if (!req.duration && isFinite(d) && mode !== 'compat') setDuration(d)
         }}
         onEnded={() => {
+          // un directo no termina: el proveedor ha dejado de enviar y hay que reconectar
+          if (live) return recover('ended')
           setEnded(true)
           markWatched()
           if (sleep && 'end' in sleep) {
@@ -1017,7 +1131,14 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           {alts.length > 0 && <p className="small">Prueba otra versión del canal:</p>}
           {altChips}
           <div className="row-buttons">
-            <button className="btn" onClick={() => setAttempt((a) => a + 1)}>
+            <button
+              className="btn"
+              onClick={() => {
+                recoveries.current = 0
+                if (!live) setStartAt(localPos.current)
+                setAttempt((a) => a + 1)
+              }}
+            >
               <Icon name="refresh" size={18} /> Reintentar
             </button>
             {!live && ffmpeg && mode === 'direct' && (
