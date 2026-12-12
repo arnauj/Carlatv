@@ -29,6 +29,14 @@ export interface Progress extends SavedItem {
   updated: number
   /** para episodios: la serie a la que pertenecen */
   series?: { id: number; name: string; icon: string | null; season: number }
+  /** "T1 · E3 · Título" */
+  sub?: string
+}
+
+export interface SeriesRef {
+  id: number
+  name: string
+  icon: string | null
 }
 
 /** Algo visto entero (episodios y películas). */
@@ -36,6 +44,8 @@ export interface Watched {
   at: number
   /** serie a la que pertenece el episodio */
   series?: number
+  seriesName?: string
+  seriesIcon?: string | null
 }
 
 export interface Settings {
@@ -61,6 +71,12 @@ interface State {
   favorites: Record<string, SavedItem[]>
   progress: Record<string, Record<string, Progress>>
   watched: Record<string, Record<string, Watched>>
+  /** quitados de «Continuar viendo»: clave → instante (vuelven si se ven después) */
+  hidden: Record<string, Record<string, number>>
+  /** búsquedas recientes */
+  searches: string[]
+  /** categoría elegida en cada sección, por lista */
+  cats: Record<string, string>
   settings: Settings
 }
 
@@ -72,6 +88,9 @@ const defaults: State = {
   favorites: {},
   progress: {},
   watched: {},
+  hidden: {},
+  searches: [],
+  cats: {},
   settings: { lang: '', sortMovies: 'added', sortSeries: 'added', forceCompat: false, server: { url: '', token: null }, relay: { url: '', key: '' }, audioLang: 'es', subLang: '', autoNext: true },
 }
 
@@ -162,19 +181,47 @@ export const store = {
     })
   },
   /** Marca (o desmarca) algo como visto; al marcarlo se borra su progreso. */
-  setWatched(pid: string, kind: Kind, id: number, on: boolean, series?: number) {
+  setWatched(pid: string, kind: Kind, id: number, on: boolean, series?: SeriesRef) {
     set((s) => {
       const key = itemKey(kind, id)
       const w = { ...(s.watched[pid] ?? {}) }
       const prog = { ...(s.progress[pid] ?? {}) }
       if (on) {
-        w[key] = { at: Date.now(), series }
+        w[key] = series ? { at: Date.now(), series: series.id, seriesName: series.name, seriesIcon: series.icon } : { at: Date.now() }
         delete prog[key]
       } else delete w[key]
       // límite: 3000 entradas por lista
       const entries = Object.entries(w)
       const watched = entries.length > 3000 ? Object.fromEntries(entries.sort((a, b) => b[1].at - a[1].at).slice(0, 3000)) : w
       return { watched: { ...s.watched, [pid]: watched }, progress: { ...s.progress, [pid]: prog } }
+    })
+  },
+  /** Quita algo de «Continuar viendo» (una serie entera o una película). */
+  hideContinue(pid: string, key: string) {
+    set((s) => {
+      const prog = Object.fromEntries(
+        Object.entries(s.progress[pid] ?? {}).filter(([k, p]) => (p.series ? `s${p.series.id}` : k) !== key),
+      )
+      return {
+        hidden: { ...s.hidden, [pid]: { ...(s.hidden[pid] ?? {}), [key]: Date.now() } },
+        progress: { ...s.progress, [pid]: prog },
+      }
+    })
+  },
+  addSearch(q: string) {
+    const t = q.trim()
+    if (t.length < 2) return
+    set((s) => ({ searches: [t, ...s.searches.filter((x) => x.toLowerCase() !== t.toLowerCase())].slice(0, 12) }))
+  },
+  removeSearch(q: string | null) {
+    set((s) => ({ searches: q === null ? [] : s.searches.filter((x) => x !== q) }))
+  },
+  setCat(pid: string, kind: Kind, id: string | null) {
+    set((s) => {
+      const cats = { ...s.cats }
+      if (id) cats[`${pid}:${kind}`] = id
+      else delete cats[`${pid}:${kind}`]
+      return { cats }
     })
   },
   removeProgress(pid: string, kind: Kind, id: number) {

@@ -4,13 +4,14 @@ import { ChannelCard, ErrorBox, PosterCard, Spinner } from '../components/Cards'
 import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
 import { go } from '../router'
-import { useStore } from '../store'
+import { store, useStore } from '../store'
 
 const LABEL: Record<Kind, string> = { live: 'TV en vivo', movie: 'Películas', series: 'Series' }
 
 export function Search({ visible }: { visible: boolean }) {
   const { pid, play } = useApp()
   const lang = useStore((s) => s.settings.lang)
+  const recent = useStore((s) => s.searches)
   const [q, setQ] = useState(() => sessionStorage.getItem('search') ?? '')
   const [onlyLang, setOnlyLang] = useState(true)
   const [res, setRes] = useState<SearchResult | null>(null)
@@ -46,6 +47,10 @@ export function Search({ visible }: { visible: boolean }) {
     }
   }, [q, pid, lang, onlyLang])
 
+  // sugerencias del historial mientras se escribe
+  const ql = q.trim().toLowerCase()
+  const suggest = ql ? recent.filter((s) => s.toLowerCase().startsWith(ql) && s.toLowerCase() !== ql).slice(0, 5) : []
+
   const kinds: Kind[] = tab === 'all' ? ['live', 'movie', 'series'] : [tab]
   const totalAll = res ? res.live.total + res.movie.total + res.series.total : 0
 
@@ -63,6 +68,12 @@ export function Search({ visible }: { visible: boolean }) {
             enterKeyHint="search"
             autoCorrect="off"
             autoCapitalize="off"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                store.addSearch(q)
+                e.currentTarget.blur()
+              }
+            }}
           />
           {q && (
             <button className="icon-btn small" onClick={() => setQ('')} aria-label="Borrar">
@@ -89,9 +100,41 @@ export function Search({ visible }: { visible: boolean }) {
         )}
       </header>
 
+      {suggest.length > 0 && (
+        <div className="chips suggest">
+          {suggest.map((s) => (
+            <button key={s} className="chip" onClick={() => setQ(s)}>
+              <Icon name="clock" size={14} /> {s}
+            </button>
+          ))}
+        </div>
+      )}
+
       {loading && <Spinner />}
       {error && <ErrorBox message={error} />}
-      {!res && !loading && <p className="muted center pad">Escribe al menos 2 letras para buscar en toda la lista.</p>}
+      {!res && !loading && q.trim() === '' && recent.length > 0 && (
+        <section className="recent">
+          <div className="row-head">
+            <h2>Búsquedas recientes</h2>
+            <button className="link small" onClick={() => store.removeSearch(null)}>
+              Borrar
+            </button>
+          </div>
+          {recent.map((s) => (
+            <div key={s} className="recent-item">
+              <button className="recent-q" onClick={() => setQ(s)}>
+                <Icon name="clock" size={16} /> {s}
+              </button>
+              <button className="icon-btn small" onClick={() => store.removeSearch(s)} aria-label={`Quitar «${s}»`}>
+                <Icon name="close" size={14} />
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
+      {!res && !loading && (q.trim() !== '' || recent.length === 0) && (
+        <p className="muted center pad">Escribe al menos 2 letras para buscar en toda la lista.</p>
+      )}
 
       {res &&
         kinds.map((k) =>
@@ -106,13 +149,26 @@ export function Search({ visible }: { visible: boolean }) {
                     <ChannelCard
                       key={it.id}
                       item={it}
-                      onClick={() => play({ kind: 'live', id: it.id, ext: 'm3u8', title: it.name, icon: it.icon })}
+                      onClick={() => {
+                        store.addSearch(q)
+                        play({
+                          kind: 'live',
+                          id: it.id,
+                          ext: 'm3u8',
+                          title: it.name,
+                          icon: it.icon,
+                          channels: res[k].items.map((c) => ({ id: c.id, name: c.name, icon: c.icon })),
+                        })
+                      }}
                     />
                   ) : (
                     <PosterCard
                       key={it.id}
                       item={it}
-                      onClick={() => go(k === 'movie' ? { name: 'movie', id: it.id } : { name: 'show', id: it.id })}
+                      onClick={() => {
+                        store.addSearch(q)
+                        go(k === 'movie' ? { name: 'movie', id: it.id } : { name: 'show', id: it.id })
+                      }}
                     />
                   ),
                 )}

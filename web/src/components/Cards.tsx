@@ -1,6 +1,9 @@
-import { useState, type ReactNode } from 'react'
+import { useContext, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { cleanTitle, type Item } from '../api'
 import { Icon } from './Icon'
+import { Ctx } from '../ctx'
+import { useNowNext } from '../epgCache'
 
 /** Imagen con carga diferida y un marcador con iniciales si falla. */
 export function Thumb({ src, alt, contain }: { src: string | null; alt: string; contain?: boolean }) {
@@ -30,10 +33,66 @@ export function Thumb({ src, alt, contain }: { src: string | null; alt: string; 
   )
 }
 
-export function PosterCard({ item, onClick, progress }: { item: Item; onClick: () => void; progress?: number }) {
+/** Pulsación larga (o clic derecho): abre un menú en vez de abrir el elemento. */
+export function useLongPress(onLong: (() => void) | undefined, onClick: () => void) {
+  const timer = useRef(0)
+  const fired = useRef(false)
+  const start = useRef<{ x: number; y: number } | null>(null)
+  if (!onLong) return { onClick }
+  const cancel = () => {
+    clearTimeout(timer.current)
+    start.current = null
+  }
+  return {
+    onPointerDown: (e: React.PointerEvent) => {
+      fired.current = false
+      start.current = { x: e.clientX, y: e.clientY }
+      timer.current = window.setTimeout(() => {
+        fired.current = true
+        navigator.vibrate?.(15)
+        onLong()
+      }, 500)
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      // si se desliza el carrusel, no es una pulsación larga
+      if (start.current && Math.hypot(e.clientX - start.current.x, e.clientY - start.current.y) > 10) cancel()
+    },
+    onPointerUp: cancel,
+    onPointerCancel: cancel,
+    onPointerLeave: cancel,
+    onContextMenu: (e: React.MouseEvent) => {
+      e.preventDefault()
+      if (!fired.current) onLong()
+      fired.current = true
+    },
+    onClick: () => {
+      if (fired.current) fired.current = false
+      else onClick()
+    },
+  }
+}
+
+export function PosterCard({
+  item,
+  onClick,
+  progress,
+  sub,
+  onMenu,
+  busy,
+}: {
+  item: Item
+  onClick: () => void
+  progress?: number
+  /** texto bajo el título (en lugar del año) */
+  sub?: string
+  /** pulsación larga */
+  onMenu?: () => void
+  busy?: boolean
+}) {
   const { title, tag } = cleanTitle(item.name)
+  const press = useLongPress(onMenu, onClick)
   return (
-    <button className="poster-card" onClick={onClick} title={item.name}>
+    <button className={`poster-card ${busy ? 'busy' : ''}`} {...press} title={item.name}>
       <div className="poster">
         <Thumb src={item.icon} alt={item.name} />
         {item.rating ? (
@@ -49,8 +108,73 @@ export function PosterCard({ item, onClick, progress }: { item: Item; onClick: (
         )}
       </div>
       <div className="poster-title">{title}</div>
-      {item.year && <div className="poster-sub">{item.year}</div>}
+      {sub ? <div className="poster-sub">{sub}</div> : item.year && <div className="poster-sub">{item.year}</div>}
     </button>
+  )
+}
+
+/** Siluetas mientras carga. */
+export function SkeletonGrid({ kind, count = 12 }: { kind: 'poster' | 'channel'; count?: number }) {
+  return (
+    <div className={kind === 'channel' ? 'grid channels' : 'grid posters'} aria-hidden>
+      {Array.from({ length: count }, (_, i) => (
+        <div key={i} className={`skel-${kind}`}>
+          <div className="skel-box" />
+          <div className="skel-line" />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export function SkeletonRow({ title }: { title?: string }) {
+  return (
+    <section className="row" aria-hidden>
+      <div className="row-head">{title ? <h2>{title}</h2> : <div className="skel-line skel-title" />}</div>
+      <div className="row-scroll">
+        {Array.from({ length: 6 }, (_, i) => (
+          <div key={i} className="skel-poster">
+            <div className="skel-box" />
+            <div className="skel-line" />
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+/** Menú sencillo de acciones (abajo en el móvil). */
+export function ActionSheet({
+  title,
+  actions,
+  onClose,
+}: {
+  title: string
+  actions: { label: string; danger?: boolean; onClick: () => void }[]
+  onClose: () => void
+}) {
+  return createPortal(
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div className="action-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={title}>
+        <p className="action-title">{title}</p>
+        {actions.map((a) => (
+          <button
+            key={a.label}
+            className={`action ${a.danger ? 'danger' : ''}`}
+            onClick={() => {
+              a.onClick()
+              onClose()
+            }}
+          >
+            {a.label}
+          </button>
+        ))}
+        <button className="action cancel" onClick={onClose}>
+          Cancelar
+        </button>
+      </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -72,13 +196,50 @@ export function RankCard({ item, rank, onClick }: { item: Item; rank: number; on
   )
 }
 
-export function ChannelCard({ item, onClick, active }: { item: Item; onClick: () => void; active?: boolean }) {
+export function ChannelCard({ item, onClick, active, guide = true }: { item: Item; onClick: () => void; active?: boolean; guide?: boolean }) {
+  const ctx = useContext(Ctx)
+  const { ref, now } = useNowNext(ctx?.pid ?? '', item.id, guide && !!ctx)
+  const pct = now?.start && now.end ? Math.min(100, Math.max(0, ((Date.now() / 1000 - now.start) / (now.end - now.start)) * 100)) : null
   return (
-    <button className={`channel-card ${active ? 'active' : ''}`} onClick={onClick} title={item.name}>
+    <button ref={ref} className={`channel-card ${active ? 'active' : ''}`} onClick={onClick} title={item.name}>
       <div className="channel-logo">
         <Thumb src={item.icon} alt={item.name} contain />
+        {pct !== null && (
+          <div className="progress">
+            <div style={{ width: `${pct}%` }} />
+          </div>
+        )}
       </div>
       <div className="channel-name">{item.name}</div>
+      {now?.title && <div className="channel-now">{now.title}</div>}
+    </button>
+  )
+}
+
+/** Fila de canal (lista del reproductor): logo, nombre y programa actual. */
+export function ChannelRow({
+  channel,
+  num,
+  on,
+  onClick,
+}: {
+  channel: { id: number; name: string; icon: string | null }
+  num: number
+  on: boolean
+  onClick: () => void
+}) {
+  const ctx = useContext(Ctx)
+  const { ref, now } = useNowNext(ctx?.pid ?? '', channel.id, !!ctx)
+  return (
+    <button ref={ref} className={`ch-row ${on ? 'on' : ''}`} onClick={onClick}>
+      <span className="ch-num">{num}</span>
+      <span className="ch-logo">
+        <Thumb src={channel.icon} alt={channel.name} contain />
+      </span>
+      <span className="ch-text">
+        <strong>{channel.name}</strong>
+        {now?.title && <span className="muted small">{now.title}</span>}
+      </span>
     </button>
   )
 }

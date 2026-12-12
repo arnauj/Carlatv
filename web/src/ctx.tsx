@@ -16,6 +16,14 @@ export interface PlayRequest {
   series?: Progress['series']
   /** siguiente episodio, si lo hay */
   next?: PlayRequest
+  /** TV en vivo: la lista desde la que se abrió (para cambiar de canal) */
+  channels?: ChannelRef[]
+}
+
+export interface ChannelRef {
+  id: number
+  name: string
+  icon: string | null
 }
 
 export interface AppCtx {

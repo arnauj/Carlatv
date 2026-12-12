@@ -28,6 +28,7 @@ const paths: Record<string, string> = {
   forward: 'M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5',
   expand: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
   pip: 'M3 5h18v14H3zM12 12h7v5h-7z',
+  chevronUp: 'M6 15l6-6 6 6',
   chevronDown: 'm6 9 6 6 6-6',
   chevronRight: 'm9 6 6 6-6 6',
   check: 'M5 12.5 10 17 19 7',

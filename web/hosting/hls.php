@@ -111,6 +111,30 @@ function cache_dir(): string
 }
 $CACHE = cache_dir() . '/' . hash('sha256', $src) . '.json';
 
+/**
+ * Limpieza del caché (de vez en cuando): fuera lo que lleva 2 días sin usarse,
+ * los ficheros temporales a medias y, si aun así hay demasiados, los más viejos.
+ */
+function cleanup_cache(string $dir): void
+{
+    if (random_int(0, 25) !== 0) return;
+    $files = glob($dir . '/*.{json,lock,tmp}', GLOB_BRACE) ?: [];
+    $keep = [];
+    foreach ($files as $f) {
+        $m = @filemtime($f) ?: 0;
+        $old = str_ends_with($f, '.tmp') ? 3600 : 86400 * 2;
+        if ($m < time() - $old) @unlink($f);
+        elseif (str_ends_with($f, '.json')) $keep[$f] = $m;
+    }
+    if (count($keep) > 400) {
+        asort($keep);
+        foreach (array_slice(array_keys($keep), 0, count($keep) - 400) as $f) {
+            @unlink($f);
+            @unlink($f . '.lock');
+        }
+    }
+}
+
 // ---------- red ----------
 
 final class Net
@@ -849,6 +873,7 @@ if ($lock) flock($lock, LOCK_EX);
 $net = new Net($src);
 $meta = null;
 if (is_file($CACHE) && ($j = json_decode((string) file_get_contents($CACHE), true)) && ($j['v'] ?? 0) === 2) {
+    @touch($CACHE); // en uso: que la limpieza no lo borre
     $meta = $j;
     foreach ($meta['tracks'] as &$t) {
         $t['priv'] = $t['priv'] !== null ? base64_decode($t['priv']) : null;
@@ -873,11 +898,8 @@ $save = function () use (&$meta, $net, $CACHE) {
     unset($t);
     @file_put_contents($CACHE . '.tmp', json_encode($m));
     @rename($CACHE . '.tmp', $CACHE);
-    // limpieza de entradas viejas
-    if (random_int(0, 30) === 0) {
-        foreach (glob(dirname($CACHE) . '/*.{json,lock}', GLOB_BRACE) ?: [] as $f) if (filemtime($f) < time() - 86400 * 3) @unlink($f);
-    }
 };
+cleanup_cache(dirname($CACHE));
 
 try {
     if (!$meta) {

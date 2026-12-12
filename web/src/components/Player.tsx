@@ -5,6 +5,7 @@ import { useApp, type PlayRequest } from '../ctx'
 import { store, useStore } from '../store'
 import { Icon } from './Icon'
 import { SeekBar } from './SeekBar'
+import { ChannelRow } from './Cards'
 import { langCode, MkvPlayer, mseAvailable } from '../mkv/player'
 import {
   defaultSub,
@@ -24,6 +25,12 @@ import { castLoad, castSeek, castStop, castToggle, initCast, onCast, requestCast
 
 /** direct: el navegador abre el fichero · compat: remux en el servidor · mse: remux .mkv en el propio navegador */
 type Mode = 'direct' | 'compat' | 'mse'
+
+/** Se mantienen al pasar de un vídeo a otro (el reproductor se vuelve a montar). */
+let keptRate = 1
+type Sleep = { at: number } | { end: true } | null
+let keptSleep: Sleep = null
+const RATES = [0.75, 1, 1.25, 1.5, 2]
 
 /** Hemos visto algún receptor AirPlay en esta sesión (en modo .mkv Safari no lo indica). */
 let airplaySeen = false
@@ -79,6 +86,23 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const [notice, setNotice] = useState<string | null>(null)
   /** cuenta atrás para el siguiente episodio (segundos) */
   const [nextIn, setNextIn] = useState<number | null>(null)
+  const [rate, setRateState] = useState(keptRate)
+  const [sleep, setSleepState] = useState<Sleep>(keptSleep)
+  const setRate = (r: number) => {
+    keptRate = r
+    setRateState(r)
+  }
+  const setSleep = (s: Sleep) => {
+    keptSleep = s
+    setSleepState(s)
+  }
+  /** aviso si el proveedor dice que la conexión está ocupada */
+  const [busyMsg, setBusyMsg] = useState<string | null>(null)
+  /** doble toque: ±10 s acumulados */
+  const [ripple, setRipple] = useState<{ side: 'l' | 'r'; secs: number; n: number } | null>(null)
+  const tapRef = useRef<{ t: number; side: 'l' | 'r' | null; timer: number; secs: number; base: number } | null>(null)
+  const swipeRef = useRef<{ x: number; y: number; touch: boolean } | null>(null)
+  const swiped = useRef(false)
 
   // ---------- pistas de audio y subtítulos ----------
   const [tracks, setTracks] = useState<TrackState>(NO_TRACKS)
@@ -436,7 +460,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const markWatched = useCallback(() => {
     if (live || watchedDone.current) return
     watchedDone.current = true
-    store.setWatched(pid, req.kind, req.id, true, req.series?.id)
+    store.setWatched(pid, req.kind, req.id, true, req.series)
   }, [live, pid, req])
   const saveProgress = useCallback(() => {
     if (live || !position || position < 5) return
@@ -454,6 +478,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       duration: total,
       updated: Date.now(),
       series: req.series,
+      sub: req.subtitle,
     })
   }, [live, position, duration, pid, req, markWatched])
 
@@ -642,11 +667,109 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     const d = duration || 0
     if (!ms?.setPositionState || live || casting || !(d > 0)) return
     try {
-      ms.setPositionState({ duration: d, position: Math.min(posSec, d), playbackRate: 1 })
+      ms.setPositionState({ duration: d, position: Math.min(posSec, d), playbackRate: rate })
     } catch {
       /* valores fuera de rango */
     }
-  }, [posSec, duration, live, casting])
+  }, [posSec, duration, live, casting, rate])
+
+  // velocidad
+  useEffect(() => {
+    const v = video.current
+    if (!v) return
+    v.defaultPlaybackRate = live ? 1 : rate
+    v.playbackRate = live ? 1 : rate
+  }, [rate, live, mode, attempt])
+
+  // temporizador de apagado
+  useEffect(() => {
+    if (!sleep || !('at' in sleep)) return
+    const check = () => {
+      if (Date.now() < sleep.at) return
+      setSleep(null)
+      if (casting) castToggle()
+      else video.current?.pause()
+      setNotice('El temporizador ha pausado la reproducción.')
+    }
+    const t = setInterval(check, 5000)
+    check()
+    return () => clearInterval(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sleep, casting])
+
+  // ¿la conexión está ocupada? Si tarda en arrancar, lo preguntamos al proveedor
+  useEffect(() => {
+    setBusyMsg(null)
+    if (!waiting || error || casting) return
+    let off = false
+    const t = setTimeout(() => {
+      api
+        .account(pid)
+        .then((a) => {
+          if (off || !a.max_connections || a.active_cons === null || a.active_cons < a.max_connections) return
+          setBusyMsg(
+            `Tu cuenta tiene ${a.active_cons} de ${a.max_connections} ${a.max_connections === 1 ? 'conexión' : 'conexiones'} en uso. Si estás viendo algo en otro dispositivo, ciérralo allí; si no, espera un minuto: el proveedor tarda en liberar la anterior.`,
+          )
+        })
+        .catch(() => {})
+    }, 7000)
+    return () => {
+      off = true
+      clearTimeout(t)
+    }
+  }, [waiting, error, casting, pid, attempt])
+
+  // ---------- TV en vivo: cambiar de canal ----------
+  const channels = live ? (req.channels ?? []) : []
+  const chIdx = channels.findIndex((c) => c.id === req.id)
+  const [chList, setChList] = useState(false)
+  const zap = (c: { id: number; name: string; icon: string | null }) =>
+    onNext({ kind: 'live', id: c.id, ext: 'm3u8', title: c.name, icon: c.icon, channels: req.channels })
+  const zapBy = (d: number) => {
+    if (channels.length < 2) return
+    const i = chIdx < 0 ? 0 : (chIdx + d + channels.length) % channels.length
+    zap(channels[i])
+  }
+
+  // ---------- toques sobre el vídeo ----------
+  const surfaceTap = (e: React.MouseEvent) => {
+    const el = e.target as HTMLElement
+    if (!(el === e.currentTarget || el.tagName === 'VIDEO')) return
+    if (swiped.current) {
+      swiped.current = false
+      return
+    }
+    const single = () => {
+      if (controls) toggle()
+      else poke()
+    }
+    const r = wrap.current!.getBoundingClientRect()
+    const x = (e.clientX - r.left) / r.width
+    const side = live || casting ? null : x < 0.35 ? 'l' : x > 0.65 ? 'r' : null
+    const now = Date.now()
+    const prev = tapRef.current
+    if (side && prev && prev.side === side && now - prev.t < 320) {
+      // doble toque (o más): ±10 s cada vez
+      clearTimeout(prev.timer)
+      const secs = prev.secs + 10
+      // la posición tarda en actualizarse: contamos desde la del primer toque
+      tapRef.current = { t: now, side, timer: 0, secs, base: prev.base }
+      seekTo(prev.base + (side === 'r' ? secs : -secs))
+      setRipple({ side, secs, n: now })
+      return
+    }
+    if (side) {
+      tapRef.current = { t: now, side, secs: 0, base: position, timer: window.setTimeout(single, 300) }
+      return
+    }
+    tapRef.current = null
+    single()
+  }
+  useEffect(() => {
+    if (!ripple) return
+    const t = setTimeout(() => setRipple(null), 700)
+    return () => clearTimeout(t)
+  }, [ripple])
   useEffect(() => {
     if (navigator.mediaSession) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused'
   }, [playing])
@@ -658,10 +781,18 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       className={`player ${controls ? 'show-controls' : ''}`}
       ref={wrap}
       onMouseMove={poke}
-      onClick={(e) => {
-        if (e.target === e.currentTarget || (e.target as HTMLElement).tagName === 'VIDEO') {
-          if (controls) toggle()
-          else poke()
+      onClick={surfaceTap}
+      onPointerDown={(e) => (swipeRef.current = { x: e.clientX, y: e.clientY, touch: e.pointerType === 'touch' })}
+      onPointerUp={(e) => {
+        const s = swipeRef.current
+        swipeRef.current = null
+        if (!s?.touch || !live || channels.length < 2) return
+        const dx = e.clientX - s.x
+        const dy = e.clientY - s.y
+        // deslizar arriba/abajo en directo: cambiar de canal
+        if (Math.abs(dy) > 70 && Math.abs(dy) > Math.abs(dx) * 1.5) {
+          swiped.current = true
+          zapBy(dy < 0 ? 1 : -1)
         }
       }}
     >
@@ -677,7 +808,10 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           setControls(true)
         }}
         onWaiting={() => setWaiting(true)}
-        onPlaying={() => setWaiting(false)}
+        onPlaying={(e) => {
+          setWaiting(false)
+          if (e.currentTarget.playbackRate !== rate) e.currentTarget.playbackRate = rate
+        }}
         onCanPlay={() => setWaiting(false)}
         onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
         onLoadedMetadata={(e) => {
@@ -687,6 +821,11 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         onEnded={() => {
           setEnded(true)
           markWatched()
+          if (sleep && 'end' in sleep) {
+            setSleep(null)
+            setNotice('Temporizador: fin del episodio.')
+            return
+          }
           if (req.next && autoNext) setNextIn(10)
         }}
         onError={(e) => {
@@ -698,6 +837,16 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       />
 
       {waiting && !error && !casting && <div className="player-spinner" />}
+      {waiting && !error && !casting && busyMsg && <div className="player-busy">{busyMsg}</div>}
+      {ripple && (
+        <div key={ripple.n} className={`tap-ripple ${ripple.side}`}>
+          <Icon name={ripple.side === 'r' ? 'forward' : 'rewind'} size={28} />
+          <span>
+            {ripple.side === 'r' ? '+' : '−'}
+            {ripple.secs} s
+          </span>
+        </div>
+      )}
       {airplaying && !casting && (
         <div className="cast-banner">
           <Icon name="airplay" size={40} />
@@ -770,6 +919,11 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         </div>
       ) : (
         <div className="player-center">
+          {live && channels.length > 1 && (
+            <button className="icon-btn big glass" onClick={() => zapBy(-1)} aria-label="Canal anterior">
+              <Icon name="chevronUp" size={28} />
+            </button>
+          )}
           {!live && (
             <button className="icon-btn big glass" onClick={() => seekTo(position - 10)} aria-label="Retroceder 10 s">
               <Icon name="rewind" size={28} />
@@ -781,6 +935,11 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           {!live && (
             <button className="icon-btn big glass" onClick={() => seekTo(position + 10)} aria-label="Avanzar 10 s">
               <Icon name="forward" size={28} />
+            </button>
+          )}
+          {live && channels.length > 1 && (
+            <button className="icon-btn big glass" onClick={() => zapBy(1)} aria-label="Canal siguiente">
+              <Icon name="chevronDown" size={28} />
             </button>
           )}
         </div>
@@ -795,13 +954,18 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         <div className="player-actions">
           {mode === 'compat' && <span className="muted small">Modo compatible</span>}
           {mode === 'mse' && <span className="muted small">MKV → MP4</span>}
-          {(tracks.audios.length > 1 || tracks.subs.length > 0) && !casting && (
+          {live && channels.length > 1 && (
+            <button className="btn small" onClick={() => setChList(true)}>
+              <Icon name="tv" size={16} /> Canales
+            </button>
+          )}
+          {(
             <button
-              className={`icon-btn glass ${tracks.sub ? 'accent' : ''}`}
+              className={`icon-btn glass ${tracks.sub || rate !== 1 || sleep ? 'accent' : ''}`}
               onClick={() => setTrackMenu(true)}
-              aria-label="Audio y subtítulos"
+              aria-label={tracks.audios.length > 1 || tracks.subs.length > 0 ? 'Audio y subtítulos' : 'Opciones de reproducción'}
             >
-              <Icon name="subtitles" />
+              <Icon name={tracks.audios.length > 1 || tracks.subs.length > 0 ? 'subtitles' : 'settings'} />
             </button>
           )}
           {req.next && (
@@ -865,6 +1029,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       {trackMenu && (
         <div className="track-backdrop" onClick={() => setTrackMenu(false)}>
           <div className="track-menu" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Audio y subtítulos">
+            {tracks.audios.length > 1 && (
             <div className="track-col">
               <h3>Audio</h3>
               {tracks.audios.map((o) => (
@@ -873,6 +1038,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
                 </button>
               ))}
             </div>
+            )}
+            {(tracks.subs.length > 0 || tracks.audios.length > 1) && (
             <div className="track-col">
               <h3>Subtítulos</h3>
               <button className={tracks.sub === '' ? 'on' : ''} onClick={() => chooseSub(null)}>
@@ -886,9 +1053,57 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
               ))}
               {tracks.subs.length === 0 && <p className="muted small">Este vídeo no trae subtítulos de texto.</p>}
             </div>
+            )}
+            {!live && (
+              <div className="track-col">
+                <h3>Velocidad</h3>
+                <div className="track-chips">
+                  {RATES.map((r) => (
+                    <button key={r} className={`chip ${r === rate ? 'on' : ''}`} onClick={() => setRate(r)}>
+                      {r === 1 ? 'Normal' : `${String(r).replace('.', ',')}×`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="track-col">
+              <h3>Temporizador</h3>
+              <div className="track-chips">
+                <button className={`chip ${!sleep ? 'on' : ''}`} onClick={() => setSleep(null)}>
+                  No
+                </button>
+                {[15, 30, 60, 90].map((m) => (
+                  <button key={m} className="chip" onClick={() => setSleep({ at: Date.now() + m * 60000 })}>
+                    {m} min
+                  </button>
+                ))}
+                {!live && (
+                  <button className={`chip ${sleep && 'end' in sleep ? 'on' : ''}`} onClick={() => setSleep({ end: true })}>
+                    Fin del {req.kind === 'series' ? 'episodio' : 'vídeo'}
+                  </button>
+                )}
+              </div>
+              {sleep && 'at' in sleep && (
+                <p className="muted small">Se pausará en {Math.max(1, Math.ceil((sleep.at - Date.now()) / 60000))} min.</p>
+              )}
+            </div>
             <button className="icon-btn glass track-close" onClick={() => setTrackMenu(false)} aria-label="Cerrar">
               <Icon name="close" />
             </button>
+          </div>
+        </div>
+      )}
+
+      {chList && (
+        <div className="track-backdrop side" onClick={() => setChList(false)}>
+          <div className="ch-panel" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Canales">
+            <div className="ch-head">
+              <h3>Canales</h3>
+              <button className="icon-btn glass" onClick={() => setChList(false)} aria-label="Cerrar">
+                <Icon name="close" />
+              </button>
+            </div>
+            <ChannelList channels={channels} current={req.id} onPick={(c) => (c.id === req.id ? setChList(false) : zap(c))} />
           </div>
         </div>
       )}
@@ -911,4 +1126,27 @@ function describe(code?: number, detail?: string): string {
   if (code === 404) return 'Este contenido no está disponible en el servidor.'
   if (detail === 'formato') return 'Tu navegador no puede reproducir este formato.'
   return `No se pudo reproducir${detail ? ` (${detail})` : ''}.`
+}
+
+/** Lista de canales dentro del reproductor; se coloca en el canal actual. */
+function ChannelList({
+  channels,
+  current,
+  onPick,
+}: {
+  channels: { id: number; name: string; icon: string | null }[]
+  current: number
+  onPick: (c: { id: number; name: string; icon: string | null }) => void
+}) {
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    box.current?.querySelector('.on')?.scrollIntoView({ block: 'center' })
+  }, [])
+  return (
+    <div className="ch-list" ref={box}>
+      {channels.map((c, i) => (
+        <ChannelRow key={c.id} channel={c} num={i + 1} on={c.id === current} onClick={() => onPick(c)} />
+      ))}
+    </div>
+  )
 }

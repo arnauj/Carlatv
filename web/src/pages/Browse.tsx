@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, type Category, type Item, type Kind } from '../api'
-import { ChannelCard, ErrorBox, PosterCard, Spinner } from '../components/Cards'
+import { ChannelCard, ErrorBox, PosterCard, SkeletonGrid, Spinner } from '../components/Cards'
 import { CategorySheet } from '../components/CategorySheet'
 import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
@@ -24,7 +24,8 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
 
   const [categories, setCategories] = useState<Category[] | null>(null)
   const [catTotal, setCatTotal] = useState(0)
-  const [category, setCategory] = useState<string | null>(() => sessionStorage.getItem(`cat:${kind}`))
+  // la categoría elegida se recuerda entre sesiones
+  const category = useStore((s) => s.cats[`${pid}:${kind}`] ?? null)
   const [sheet, setSheet] = useState(false)
   const [filter, setFilter] = useState('')
   const [debounced, setDebounced] = useState('')
@@ -54,6 +55,11 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
       })
       .catch((e) => setError(e.message))
   }, [pid, kind, visible, categories, reload])
+
+  // la categoría recordada ya no existe (el proveedor cambió la lista)
+  useEffect(() => {
+    if (categories && category && !categories.some((c) => c.id === category)) store.setCat(pid, kind, null)
+  }, [categories, category, pid, kind])
 
   const load = useCallback(
     async (offset: number) => {
@@ -108,9 +114,7 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
   }, [items.length, total, loading, load])
 
   const pick = (id: string | null) => {
-    setCategory(id)
-    if (id) sessionStorage.setItem(`cat:${kind}`, id)
-    else sessionStorage.removeItem(`cat:${kind}`)
+    store.setCat(pid, kind, id)
     setSheet(false)
   }
 
@@ -119,7 +123,7 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
   const open = (it: Item) => {
     if (kind === 'live') {
       setPlaying(it.id)
-      play({ kind: 'live', id: it.id, ext: 'm3u8', title: it.name, icon: it.icon })
+      play({ kind: 'live', id: it.id, ext: 'm3u8', title: it.name, icon: it.icon, channels: items.map((c) => ({ id: c.id, name: c.name, icon: c.icon })) })
     } else if (kind === 'movie') go({ name: 'movie', id: it.id })
     else go({ name: 'show', id: it.id })
   }
@@ -178,7 +182,8 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
         )}
       </div>
       <div ref={sentinel} style={{ height: 1 }} />
-      {loading && <Spinner label={items.length === 0 ? 'Cargando catálogo…' : undefined} />}
+      {loading && items.length === 0 && <SkeletonGrid kind={kind === 'live' ? 'channel' : 'poster'} count={kind === 'live' ? 12 : 18} />}
+      {loading && items.length > 0 && <Spinner />}
       {error && <ErrorBox message={error} onRetry={() => setReload((r) => r + 1)} />}
       {!loading && !error && total === 0 && <p className="muted center pad">No hay nada aquí.</p>}
 

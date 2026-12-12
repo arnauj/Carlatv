@@ -601,6 +601,17 @@ h2 {
 .channel-card:active .channel-logo {
   transform: scale(0.97);
 }
+.channel-now {
+  margin-top: -4px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.channel-logo {
+  position: relative;
+}
 .channel-name {
   font-size: 13px;
   font-weight: 600;
@@ -1775,4 +1786,251 @@ h2 {
   flex: 1;
   white-space: nowrap;
   justify-content: center;
+}
+
+/* ---------- siluetas de carga ---------- */
+@keyframes shimmer {
+  from {
+    background-position: -200px 0;
+  }
+  to {
+    background-position: calc(200px + 100%) 0;
+  }
+}
+.skel-box,
+.skel-line,
+.poster:has(> .thumb:not(.loaded)),
+.channel-logo:has(> .thumb:not(.loaded)) {
+  background: linear-gradient(90deg, var(--bg-2) 0, var(--bg-3) 40%, var(--bg-2) 80%) no-repeat var(--bg-2);
+  background-size: 200px 100%;
+  animation: shimmer 1.3s linear infinite;
+}
+.skel-box {
+  border-radius: 12px;
+}
+.skel-poster .skel-box {
+  aspect-ratio: 2 / 3;
+}
+.skel-channel .skel-box {
+  aspect-ratio: 16 / 10;
+}
+.skel-line {
+  height: 12px;
+  width: 70%;
+  margin-top: 8px;
+  border-radius: 6px;
+}
+.skel-title {
+  width: 180px;
+  height: 18px;
+  margin: 0;
+}
+.poster-card.busy {
+  opacity: 0.5;
+}
+
+/* ---------- menú de acciones ---------- */
+.action-sheet {
+  width: 100%;
+  max-width: 440px;
+  margin: 0 12px calc(var(--safe-bottom) + 12px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  animation: up 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.action-title {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--bg-2);
+  color: var(--muted);
+  font-size: 14px;
+  text-align: center;
+}
+.action {
+  padding: 16px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--bg-2);
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.action.danger {
+  color: #f87171;
+}
+.action.cancel {
+  margin-top: 4px;
+  background: var(--bg-3);
+}
+
+/* ---------- búsquedas recientes ---------- */
+.chips.suggest {
+  margin: 4px 0 12px;
+}
+.chips.suggest .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.recent {
+  margin-top: 8px;
+}
+.recent-item {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+.recent-q {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 4px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.recent-q svg {
+  color: var(--muted);
+}
+
+/* ---------- opciones de reproducción ---------- */
+.track-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.track-chips .chip {
+  width: auto;
+}
+.track-col .track-chips button {
+  width: auto;
+  display: inline-flex;
+  padding: 7px 12px;
+}
+.track-col .track-chips button.on {
+  background: #fff;
+  color: #000;
+}
+
+/* ---------- toques y avisos en el reproductor ---------- */
+.tap-ripple {
+  position: absolute;
+  top: 50%;
+  z-index: 6;
+  transform: translateY(-50%);
+  width: 120px;
+  height: 120px;
+  border-radius: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: rgba(255, 255, 255, 0.14);
+  font-weight: 700;
+  pointer-events: none;
+  animation: fade 0.15s;
+}
+.tap-ripple.l {
+  left: 8%;
+}
+.tap-ripple.r {
+  right: 8%;
+}
+.player-busy {
+  position: absolute;
+  z-index: 6;
+  left: 50%;
+  top: calc(50% + 50px);
+  transform: translateX(-50%);
+  width: min(420px, calc(100% - 40px));
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(20, 20, 28, 0.9);
+  font-size: 14px;
+  line-height: 1.4;
+  text-align: center;
+}
+
+/* ---------- lista de canales en el reproductor ---------- */
+.track-backdrop.side {
+  align-items: stretch;
+  justify-content: flex-end;
+  padding: 0;
+}
+.ch-panel {
+  width: min(380px, 100%);
+  display: flex;
+  flex-direction: column;
+  background: rgba(18, 18, 26, 0.97);
+  padding: calc(12px + env(safe-area-inset-top)) calc(8px + env(safe-area-inset-right)) env(safe-area-inset-bottom) 8px;
+  animation: fade 0.15s;
+}
+.ch-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 8px 8px;
+}
+.ch-head h3 {
+  margin: 0;
+}
+.ch-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.ch-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ch-row.on {
+  background: rgba(229, 72, 77, 0.18);
+}
+.ch-num {
+  width: 28px;
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+}
+.ch-logo {
+  position: relative;
+  flex: 0 0 64px;
+  height: 40px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-3);
+}
+.ch-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ch-text strong,
+.ch-text span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ch-text strong {
+  font-size: 14px;
 }
