@@ -758,8 +758,9 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       window.clearTimeout(t)
     }
   }, [req.id, attempt, mode, casting])
+  const raw = live && /\braw\b/i.test(req.title.normalize('NFKC'))
   useEffect(() => {
-    if (!noVideo || !live) return
+    if (!(noVideo || error) || !live) return
     const key = channelKey(req.title)
     if (!key) return
     let off = false
@@ -774,7 +775,16 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     return () => {
       off = true
     }
-  }, [noVideo, live, pid, req.id, req.title])
+  }, [noVideo, error, live, pid, req.id, req.title])
+  const altChips = alts.length > 0 && (
+    <div className="chips alt-chips">
+      {alts.map((c) => (
+        <button key={c.id} className="chip" onClick={() => zap(c)}>
+          {c.name}
+        </button>
+      ))}
+    </div>
+  )
 
   // ---------- toques sobre el vídeo ----------
   const surfaceTap = (e: React.MouseEvent) => {
@@ -961,19 +971,13 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           <p>
             <strong>Solo llega el sonido.</strong>{' '}
             {live
-              ? 'Este canal envía la imagen en un formato que este dispositivo no puede mostrar (las señales «RAW» suelen ser así).'
+              ? raw
+                ? 'Esta versión «RAW» del canal envía la imagen entrelazada (1080i), que el iPhone no puede mostrar.'
+                : 'Este canal envía la imagen en un formato que este dispositivo no puede mostrar.'
               : 'Este vídeo usa un formato de imagen que este dispositivo no puede mostrar.'}{' '}
             {alts.length ? 'Prueba otra versión del canal:' : 'Ábrelo en VLC o prueba otra versión del canal.'}
           </p>
-          {alts.length > 0 && (
-            <div className="chips">
-              {alts.map((c) => (
-                <button key={c.id} className="chip" onClick={() => zap(c)}>
-                  {c.name}
-                </button>
-              ))}
-            </div>
-          )}
+          {altChips}
           <div className="row-buttons">
             <a className="btn small" href={externalUrl}>
               <Icon name="external" size={16} /> Abrir en VLC
@@ -988,6 +992,13 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       {error ? (
         <div className="player-error">
           <p>{error}</p>
+          {raw && isIOS && (
+            <p className="muted small">
+              Las versiones «RAW» de algunos canales usan imagen entrelazada o audio MP2, que el iPhone no admite.
+            </p>
+          )}
+          {alts.length > 0 && <p className="small">Prueba otra versión del canal:</p>}
+          {altChips}
           <div className="row-buttons">
             <button className="btn" onClick={() => setAttempt((a) => a + 1)}>
               <Icon name="refresh" size={18} /> Reintentar

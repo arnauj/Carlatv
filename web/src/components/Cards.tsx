@@ -201,6 +201,7 @@ const HUES = [212, 152, 262, 28, 340, 188, 96, 300, 48, 4]
 /** Color estable por canal: las variantes (HD, FHD, 4K, 1, 2…) comparten color. */
 export function channelHue(name: string) {
   const base = name
+    .normalize('NFKC')
     .toLowerCase()
     .replace(/^[a-z]{2,3}(-[a-z]{2})?\s*[-|:]\s*/, '') // prefijo de idioma "ES - "
     .replace(/\b(uhd|fhd|hd|sd|4k|hevc|h265|1080p?|720p?|backup|bk|alt)\b/g, '')
@@ -213,6 +214,7 @@ export function channelHue(name: string) {
 /** Clave para encontrar otras versiones del mismo canal ("M+: LA 1 RAW" ≈ "ES - LA 1 HD"). */
 export function channelKey(name: string) {
   return name
+    .normalize('NFKC') // «ᴴᴰ», «ᴿᴬᵂ» → «HD», «RAW»
     .toLowerCase()
     .replace(/^[a-z]{2,3}(-[a-z]{2})?\s*[-|:]\s*/, '')
     .replace(/^(m\+|movistar\+?)\s*:?\s*/, '')

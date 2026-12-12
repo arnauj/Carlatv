@@ -2281,3 +2281,9 @@ h2 {
 .player-novideo .chips {
   flex-wrap: wrap;
 }
+
+.player-error .alt-chips {
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-bottom: 10px;
+}
