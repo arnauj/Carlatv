@@ -282,10 +282,19 @@ export async function openMkv(url: string): Promise<MkvInfo> {
 /** Índice de puntos de salto: [segundos, posición absoluta del cluster]. */
 export async function loadCues(url: string, info: MkvInfo): Promise<[number, number][]> {
   if (info.cuesPos === null) return []
-  const hb = await readAll(url, info.cuesPos, 16)
+  // una sola lectura suele bastar (el índice ocupa unos cientos de KB)
+  const first = 512 * 1024
+  const hb = await readAll(url, info.cuesPos, info.size ? Math.min(first, info.size - info.cuesPos) : first)
   const h = readHeader(hb, 0)
   if (!h || h.id !== ID.Cues || h.size === UNKNOWN) return []
-  const b = await readAll(url, info.cuesPos + h.len, h.size)
+  let b = hb.subarray(h.len, h.len + h.size)
+  if (b.length < h.size) {
+    const rest = await readAll(url, info.cuesPos + h.len + b.length, h.size - b.length)
+    const all = new Uint8Array(b.length + rest.length)
+    all.set(b)
+    all.set(rest, b.length)
+    b = all
+  }
   const out: [number, number][] = []
   for (const cp of children(b, 0, b.length)) {
     if (cp.id !== ID.CuePoint) continue

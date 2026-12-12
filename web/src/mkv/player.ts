@@ -4,6 +4,7 @@
 
 import { ClusterParser, HttpError, loadCues, openMkv, openMkvStream, rangeFetch, resolveFinal, type MkvInfo, type MkvStream, type Sample, type Track } from './demux'
 import { fragment, muxTrack, type FragSample, type MuxTrack } from './fmp4'
+import { dropHead, getHead, markRangeRefused, putHead, rangeRefused } from './cache'
 
 type MS = typeof MediaSource
 const MSClass: MS | undefined =
@@ -204,13 +205,21 @@ export class MkvPlayer {
       await new Promise<void>((res) =>
         this.ms.readyState === 'open' ? res() : this.ms.addEventListener('sourceopen', () => res(), { once: true }),
       )
+      const cached = await this.openFromCache()
+      if (this.destroyed) return
       try {
-        this.info = await openMkv(this.url)
+        if (cached) {
+          /* listo: cabecera e índice del móvil */
+        } else if (rangeRefused(this.url)) {
+          // ya sabemos que la dirección principal no deja pedir por partes
+          throw new TypeError('range')
+        } else this.info = await openMkv(this.url)
       } catch (e) {
         // Safari manda una comprobación previa (OPTIONS) por la cabecera Range y
         // algunos proveedores la rechazan: probamos una petición normal.
         if (!(e instanceof TypeError) && !(e instanceof HttpError && e.status === 200)) throw e
         if (this.destroyed) return
+        if (!(e instanceof TypeError && e.message === 'range')) markRangeRefused(this.url, true)
         this.opened = await openMkvStream(this.url)
         this.info = this.opened.info
         this.streamMode = true
@@ -220,7 +229,7 @@ export class MkvPlayer {
         if (final !== this.url && !this.destroyed) {
           await this.opened.reader.cancel().catch(() => {})
           this.opened = null
-          await sleep(300)
+          await sleep(150)
           try {
             this.info = await openMkv(final)
             this.url = final
@@ -282,8 +291,7 @@ export class MkvPlayer {
 
   private async positionFor(t: number): Promise<{ pos: number; sync: boolean }> {
     if (t <= 0.5) return { pos: this.info.firstCluster, sync: false }
-    this.cues ??= loadCues(this.url, this.info).catch(() => [])
-    const cues = await this.cues
+    const cues = await this.ensureCues()
     if (cues.length) {
       let best = cues[0]
       for (const c of cues) if (c[0] <= t) best = c
@@ -295,6 +303,39 @@ export class MkvPlayer {
     const frac = Math.max(0, Math.min(0.99, t / this.info.duration - 0.01))
     return { pos: Math.floor(this.info.firstCluster + frac * (size - this.info.firstCluster)), sync: true }
   }
+
+  /** El índice del fichero: del móvil si ya lo teníamos; si no, del servidor (y se guarda). */
+  private ensureCues(): Promise<[number, number][]> {
+    this.cues ??= loadCues(this.url, this.info).then(
+      (c) => {
+        putHead(this.origUrl, this.info, c)
+        return c
+      },
+      () => [] as [number, number][],
+    )
+    return this.cues
+  }
+
+  /** Abre el vídeo con la cabecera guardada: sólo hace falta la dirección final. */
+  private async openFromCache(): Promise<boolean> {
+    const head = await getHead(this.origUrl)
+    if (!head || this.destroyed) return false
+    try {
+      const final = await resolveFinal(this.origUrl)
+      // dejamos que el proveedor cierre esa conexión antes de abrir la siguiente
+      await sleep(150)
+      if (this.destroyed) return true
+      this.url = final
+      this.info = head.info
+      this.cues = Promise.resolve(head.cues)
+      this.fromCache = true
+      return true
+    } catch {
+      return false
+    }
+  }
+  /** abierto con la cabecera guardada (si falla al empezar, se vuelve a leer del servidor) */
+  private fromCache = false
 
   private async run(at: number) {
     this.ctrl?.abort()
@@ -320,6 +361,19 @@ export class MkvPlayer {
     this.probe = sync ? { target: at, pos, iter: this.probe?.target === at ? this.probe.iter : 0 } : null
     this.loop = this.feed(pos, sync, ctrl.signal, at).catch(async (e) => {
       if (ctrl.signal.aborted || this.destroyed) return
+      if (this.fromCache && !this.ready) {
+        // la cabecera guardada no vale (el fichero ha cambiado): otra vez desde el servidor
+        this.fromCache = false
+        dropHead(this.origUrl)
+        try {
+          this.info = await openMkv(this.url)
+          this.cues = null
+          setTimeout(() => this.run(at).catch((err) => this.ev.onError(describe(err))), 0)
+          return
+        } catch {
+          /* seguimos al error */
+        }
+      }
       // el enlace temporal del servidor de vídeo ha caducado: pedimos otro
       if (this.url !== this.origUrl && !this.reresolved) {
         this.reresolved = true
@@ -405,6 +459,9 @@ export class MkvPlayer {
             signal.removeEventListener('abort', stop)
           }
           fails = 0
+          // entre tramos (nunca a la vez: el proveedor sólo admite una conexión)
+          // leemos el índice para que la próxima vez se pueda reanudar al momento
+          if (this.ready && !this.cues && !signal.aborted) await this.ensureCues()
         } catch (e) {
           if (signal.aborted || this.destroyed) return
           // corte o enlace caducado: reintentamos desde donde íbamos
@@ -428,6 +485,7 @@ export class MkvPlayer {
       }
     }
     // fin del fichero
+    if (!this.streamMode && this.ready && !this.cues && !signal.aborted) await this.ensureCues()
     for (const l of this.lanes) this.flush(l, true)
     this.pump()
     this.eof = true
