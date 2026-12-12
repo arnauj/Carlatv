@@ -1364,27 +1364,59 @@ h2 {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
-.seek input {
+.seek-track {
+  position: relative;
   flex: 1;
-  appearance: none;
+  height: 36px; /* zona táctil amplia */
+  display: flex;
+  align-items: center;
+  touch-action: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.seek-rail {
+  position: relative;
+  width: 100%;
   height: 5px;
   border-radius: 5px;
-  background: linear-gradient(to right, var(--accent) var(--p), rgba(255, 255, 255, 0.3) var(--p));
-  outline: none;
+  background: rgba(255, 255, 255, 0.3);
+  overflow: hidden;
+  transition: height 0.15s;
 }
-.seek input::-webkit-slider-thumb {
-  appearance: none;
+.seek-track.dragging .seek-rail {
+  height: 8px;
+}
+.seek-fill {
+  height: 100%;
+  background: var(--accent);
+}
+.seek-thumb {
+  position: absolute;
+  top: 50%;
   width: 16px;
   height: 16px;
+  margin: -8px 0 0 -8px;
   border-radius: 50%;
   background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  transition: transform 0.15s;
+  pointer-events: none;
 }
-.seek input::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
-  border: 0;
-  border-radius: 50%;
-  background: #fff;
+.seek-track.dragging .seek-thumb {
+  transform: scale(1.5);
+}
+.seek-bubble {
+  position: absolute;
+  bottom: 34px;
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgba(20, 20, 24, 0.92);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none;
 }
 .live-badge {
   align-self: flex-start;

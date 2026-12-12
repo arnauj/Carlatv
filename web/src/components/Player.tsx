@@ -1,9 +1,10 @@
 import Hls from 'hls.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, cleanTitle, formatTime, type EpgEntry } from '../api'
+import { api, cleanTitle, type EpgEntry } from '../api'
 import { useApp, type PlayRequest } from '../ctx'
 import { store, useStore } from '../store'
 import { Icon } from './Icon'
+import { SeekBar } from './SeekBar'
 import { MkvPlayer, mseAvailable } from '../mkv/player'
 import { hlsKnown, hlsUrlFor, probeHls } from '../hlsBridge'
 import { castLoad, castSeek, castStop, castToggle, initCast, onCast, requestCast, type CastState } from '../cast'
@@ -567,19 +568,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
 
       <div className="player-bottom">
         {!live ? (
-          <div className="seek">
-            <span>{formatTime(position)}</span>
-            <input
-              type="range"
-              min={0}
-              max={shownDuration || 1}
-              step={1}
-              value={Math.min(position, shownDuration || 1)}
-              onChange={(e) => seekTo(Number(e.target.value))}
-              style={{ ['--p' as string]: `${shownDuration ? (position / shownDuration) * 100 : 0}%` }}
-            />
-            <span>{shownDuration ? formatTime(shownDuration) : '--:--'}</span>
-          </div>
+          <SeekBar position={position} duration={shownDuration} onSeek={seekTo} onActivity={poke} />
         ) : (
           <div className="live-badge">● EN DIRECTO</div>
         )}
