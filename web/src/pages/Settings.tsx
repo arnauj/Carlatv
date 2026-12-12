@@ -1,3 +1,4 @@
+import { checkExit, countryName, flag, HOME_COUNTRY, type Exit } from '../vpn'
 import { useEffect, useState } from 'react'
 import { api, type Account } from '../api'
 import { ServerBackend } from '../backend/server'
@@ -113,6 +114,8 @@ export function Settings() {
 <CatalogSection pid={pid} />
 
       {api.mode === 'direct' && <RelaySection />}
+
+      <VpnSection />
 
       <AppSection />
 
@@ -418,6 +421,76 @@ export function PlaylistForm({ id, first }: { id?: string; first?: boolean }) {
         )}
       </form>
     </div>
+  )
+}
+
+const VPNS = [
+  {
+    name: 'Proton VPN',
+    note: 'Gratis sin límite de datos y sin anuncios. Elige sola el servidor entre sus países gratuitos; con «Cambiar ubicación» pasas a otro.',
+    url: 'https://protonvpn.com/download',
+  },
+  {
+    name: 'Windscribe',
+    note: 'Permite elegir país en el plan gratuito, pero solo 10 GB al mes: da para la TV en vivo un rato, no para películas.',
+    url: 'https://windscribe.com/download',
+  },
+]
+
+function VpnSection() {
+  const vpnWarn = useStore((s) => s.settings.vpnWarn)
+  const [exit, setExit] = useState<Exit | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const check = (force: boolean) => {
+    setBusy(true)
+    setErr(null)
+    checkExit(force)
+      .then(setExit, (e) => setErr(e.message))
+      .finally(() => setBusy(false))
+  }
+  useEffect(() => check(false), [])
+  const home = exit?.country === HOME_COUNTRY
+  return (
+    <section className="card">
+      <h2>VPN</h2>
+      <div className={`vpn-status ${exit ? (home ? 'off' : 'on') : ''}`}>
+        <span className="vpn-flag">{exit ? flag(exit.country) : '…'}</span>
+        <span>
+          <strong>
+            {busy ? 'Comprobando…' : err ? 'No se pudo comprobar' : exit ? (home ? 'Sin VPN' : `VPN activa · ${countryName(exit.country)}`) : ''}
+          </strong>
+          <span className="muted small block">
+            {err ?? (exit ? `Tu conexión sale por ${countryName(exit.country)} (${exit.ip})` : ' ')}
+          </span>
+        </span>
+        <button className="btn small" onClick={() => check(true)} disabled={busy}>
+          <Icon name="refresh" size={16} /> Comprobar
+        </button>
+      </div>
+      <p className="muted small">
+        Una app web no puede activar la VPN por sí misma: actívala en la app VPN del móvil y pulsa «Comprobar». Afecta a
+        todo el móvil, incluida CarlaTV.
+      </p>
+      <label className="toggle">
+        <span>
+          <strong>Avisar si no hay VPN</strong>
+          <span className="muted small block">Al reproducir, muestra un aviso si la conexión sale por España.</span>
+        </span>
+        <input type="checkbox" checked={vpnWarn} onChange={(e) => store.setSettings({ vpnWarn: e.target.checked })} />
+      </label>
+      <div className="vpn-list">
+        {VPNS.map((v) => (
+          <a key={v.name} className="vpn-item" href={v.url} target="_blank" rel="noreferrer">
+            <span>
+              <strong>{v.name}</strong>
+              <span className="muted small block">{v.note}</span>
+            </span>
+            <Icon name="external" size={18} />
+          </a>
+        ))}
+      </div>
+    </section>
   )
 }
 
