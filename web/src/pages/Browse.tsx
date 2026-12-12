@@ -2,25 +2,27 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, type Category, type Item, type Kind } from '../api'
 import { ChannelCard, ErrorBox, PosterCard, SkeletonGrid, Spinner } from '../components/Cards'
 import { CategorySheet } from '../components/CategorySheet'
+import { activeCount, FilterSheet, SORTS, yearLabel, yearRange } from '../components/FilterSheet'
+import type { GenreCount } from '../backend'
+import { GENRES } from '../backend/core'
 import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
 import { go } from '../router'
-import { store, useStore } from '../store'
+import { NO_FILTERS, store, useStore, type Filters } from '../store'
 
 const TITLES: Record<Kind, string> = { live: 'TV en vivo', movie: 'Películas', series: 'Series' }
-const SORTS = [
-  { id: 'added', label: 'Recientes' },
-  { id: 'name', label: 'A-Z' },
-  { id: 'rating', label: 'Valoración' },
-  { id: 'year', label: 'Año' },
-]
 const PAGE = 60
+const GENRE_LABELS: Record<string, string> = Object.fromEntries(GENRES.map((g) => [g.id, g.label]))
 
 export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
   const { pid, play } = useApp()
   const lang = useStore((s) => s.settings.lang)
   const sortSetting = useStore((s) => (kind === 'movie' ? s.settings.sortMovies : s.settings.sortSeries))
   const sort = kind === 'live' ? '' : sortSetting
+  const savedFilters = useStore((s) => s.filters[kind])
+  const filters: Filters = kind === 'live' ? NO_FILTERS : (savedFilters ?? NO_FILTERS)
+  const [fsheet, setFsheet] = useState(false)
+  const [genres, setGenres] = useState<GenreCount[] | null>(null)
 
   const [categories, setCategories] = useState<Category[] | null>(null)
   const [catTotal, setCatTotal] = useState(0)
@@ -74,6 +76,9 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
           sort: debounced ? undefined : sort,
           offset,
           limit: PAGE,
+          genres: filters.genres.length ? filters.genres : undefined,
+          minRating: filters.minRating || undefined,
+          ...yearRange(filters.years),
         })
         if (id !== reqId.current) return
         setItems((prev) => (offset === 0 ? page.items : [...prev, ...page.items]))
@@ -84,12 +89,32 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
         if (id === reqId.current) setLoading(false)
       }
     },
-    [pid, kind, category, lang, debounced, sort],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pid, kind, category, lang, debounced, sort, JSON.stringify(filters)],
   )
 
   // primera página cuando cambia el filtro
   const [loadedKey, setLoadedKey] = useState('')
-  const key = `${pid}|${category}|${lang}|${debounced}|${sort}|${reload}`
+  const key = `${pid}|${category}|${lang}|${debounced}|${sort}|${JSON.stringify(filters)}|${reload}`
+
+  // géneros disponibles para la categoría / idioma actuales
+  useEffect(() => {
+    if (!fsheet || kind === 'live') return
+    setGenres(null)
+    let off = false
+    api
+      .genres(pid, kind, category ?? undefined, category ? undefined : lang || undefined)
+      .then((g) => !off && setGenres(g))
+      .catch(() => !off && setGenres([]))
+    return () => {
+      off = true
+    }
+  }, [fsheet, pid, kind, category, lang])
+
+  const setSort = (v: string) => store.setSettings(kind === 'movie' ? { sortMovies: v } : { sortSeries: v })
+  const nf = activeCount(filters)
+  const genreLabel = (id: string) => genres?.find((g) => g.id === id)?.label ?? GENRE_LABELS[id] ?? id
+  const sortLabel = SORTS.find((s) => s.id === sort)?.label ?? 'Recientes'
   useEffect(() => {
     if (!visible || key === loadedKey) return
     setLoadedKey(key)
@@ -138,23 +163,40 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
             <Icon name="chevronDown" size={18} />
           </button>
           {kind !== 'live' && (
-            <label className="pill select">
-              <Icon name="sort" size={16} />
-              <select
-                value={sort}
-                onChange={(e) =>
-                  store.setSettings(kind === 'movie' ? { sortMovies: e.target.value } : { sortSeries: e.target.value })
-                }
-              >
-                {SORTS.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <button className={`pill filter-pill ${nf ? 'on' : ''}`} onClick={() => setFsheet(true)}>
+              <Icon name="filter" size={16} />
+              <span>{nf ? `Filtros · ${nf}` : sortLabel}</span>
+            </button>
           )}
         </div>
+        {kind !== 'live' && (nf > 0 || sort !== 'added') && (
+          <div className="chips active-filters">
+            {sort !== 'added' && (
+              <button className="chip on small" onClick={() => setSort('added')}>
+                <Icon name="sort" size={14} /> {sortLabel} <Icon name="close" size={12} />
+              </button>
+            )}
+            {filters.genres.map((g) => (
+              <button
+                key={g}
+                className="chip on small"
+                onClick={() => store.setFilters(kind, { ...filters, genres: filters.genres.filter((x) => x !== g) })}
+              >
+                {genreLabel(g)} <Icon name="close" size={12} />
+              </button>
+            ))}
+            {filters.minRating > 0 && (
+              <button className="chip on small" onClick={() => store.setFilters(kind, { ...filters, minRating: 0 })}>
+                ★ {filters.minRating}+ <Icon name="close" size={12} />
+              </button>
+            )}
+            {filters.years && (
+              <button className="chip on small" onClick={() => store.setFilters(kind, { ...filters, years: '' })}>
+                {yearLabel(filters.years)} <Icon name="close" size={12} />
+              </button>
+            )}
+          </div>
+        )}
         <div className="search-field">
           <Icon name="search" size={18} />
           <input
@@ -186,6 +228,20 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
       {loading && items.length > 0 && <Spinner />}
       {error && <ErrorBox message={error} onRetry={() => setReload((r) => r + 1)} />}
       {!loading && !error && total === 0 && <p className="muted center pad">No hay nada aquí.</p>}
+
+      {fsheet && (
+        <FilterSheet
+          value={filters}
+          sort={sort}
+          genres={genres}
+          onClose={() => setFsheet(false)}
+          onApply={(f, s) => {
+            store.setFilters(kind, activeCount(f) ? f : null)
+            setSort(s)
+            setFsheet(false)
+          }}
+        />
+      )}
 
       {sheet && categories && (
         <CategorySheet

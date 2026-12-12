@@ -4,7 +4,7 @@
 // a las consultas de paginación y búsqueda.
 
 import type { Kind } from '../api'
-import { buildCatalog, filterItems, homeRows, search, sortItems, toItem, type Catalog } from './core'
+import { buildCatalog, filterItems, genreCounts, homeRows, search, sortItems, toItem, type Catalog } from './core'
 import { imageUrl } from './images'
 
 const TTL = 6 * 3600 * 1000
@@ -83,7 +83,7 @@ async function fetchCatalog(key: string, c: Creds, kind: Kind): Promise<Catalog>
 }
 
 async function catalog(pid: string, c: Creds, kind: Kind, refresh = false): Promise<Catalog> {
-  const key = `${pid}:${kind}:v2` // v2: incluye el id de TMDB
+  const key = `${pid}:${kind}:v3` // v3: géneros
   if (!refresh && memory.has(key)) return memory.get(key)!
   if (inflight.has(key)) return inflight.get(key)!
   const p = (async () => {
@@ -117,7 +117,12 @@ type Msg =
       sort?: string
       offset?: number
       limit?: number
+      genres?: string[]
+      minRating?: number
+      yearFrom?: number
+      yearTo?: number
     }
+  | { op: 'genres'; pid: string; creds: Creds; kind: Kind; category?: string; lang?: string }
   | { op: 'search'; pid: string; creds: Creds; q: string; lang?: string; limit?: number }
   | { op: 'home'; pid: string; creds: Creds; lang?: string }
 
@@ -129,7 +134,7 @@ async function handle(m: Msg): Promise<unknown> {
     }
     case 'items': {
       const cat = await catalog(m.pid, m.creds, m.kind)
-      let list = filterItems(cat, m.category, m.lang)
+      let list = filterItems(cat, m.category, m.lang, m)
       list = m.q?.trim() ? search(list, m.q) : sortItems(list, m.sort)
       const offset = m.offset ?? 0
       const limit = Math.min(300, m.limit ?? 60)
@@ -138,6 +143,10 @@ async function handle(m: Msg): Promise<unknown> {
         offset,
         items: list.slice(offset, offset + limit).map((i) => toItem(i, m.kind, imageUrl)),
       }
+    }
+    case 'genres': {
+      const cat = await catalog(m.pid, m.creds, m.kind)
+      return genreCounts(filterItems(cat, m.category, m.lang))
     }
     case 'home': {
       const [mv, sr] = await Promise.all([catalog(m.pid, m.creds, 'movie'), catalog(m.pid, m.creds, 'series')])

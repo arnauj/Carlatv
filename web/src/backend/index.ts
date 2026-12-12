@@ -21,6 +21,16 @@ export interface ItemsQuery {
   offset?: number
   limit?: number
   lang?: string
+  genres?: string[]
+  minRating?: number
+  yearFrom?: number
+  yearTo?: number
+}
+
+export interface GenreCount {
+  id: string
+  label: string
+  count: number
 }
 
 export interface Backend {
@@ -35,6 +45,8 @@ export interface Backend {
   movie(pid: string, id: number): Promise<MovieInfo>
   series(pid: string, id: number): Promise<SeriesInfo>
   epg(pid: string, id: number): Promise<EpgEntry[]>
+  /** Géneros disponibles (con cuántos títulos) */
+  genres(pid: string, kind: Kind, category?: string, lang?: string): Promise<GenreCount[]>
   /** Carruseles extra de Inicio (top 10, novedades por plataforma) */
   home(pid: string, lang?: string): Promise<HomeRow[]>
   playUrl(pid: string, kind: Kind, id: number, ext: string): string
@@ -72,6 +84,7 @@ export const api: Backend = {
   series: (pid, id) => cur().series(pid, id),
   epg: (pid, id) => cur().epg(pid, id),
   home: (pid, l) => cur().home(pid, l),
+  genres: (pid, k, c, l) => cur().genres(pid, k, c, l),
   playUrl: (pid, k, id, e) => cur().playUrl(pid, k, id, e),
   transcode: (pid, b) => cur().transcode(pid, b),
   stopTranscode: (pid) => cur().stopTranscode(pid),

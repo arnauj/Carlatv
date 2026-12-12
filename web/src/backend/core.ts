@@ -70,6 +70,34 @@ export interface CItem {
   num: number
   /** id de TMDB (el mismo título repetido en varias secciones lo comparte) */
   tmdb: string | null
+  /** géneros normalizados (ids de GENRES) */
+  genres: string[]
+}
+
+/** Géneros comunes, reconocidos en varios idiomas (y en nombres de categoría). */
+export const GENRES: { id: string; label: string; re: RegExp }[] = [
+  { id: 'accion', label: 'Acción y aventura', re: /action|acci[oó]n|aventur|adventure|azione|abenteuer/i },
+  { id: 'animacion', label: 'Animación', re: /anima|anime|zeichentrick|dibujos/i },
+  { id: 'comedia', label: 'Comedia', re: /comed|kom[oö]d|com[eé]die|commedia|humor/i },
+  { id: 'crimen', label: 'Crimen', re: /crime|crimen|krimi|crimin|polic[ií]a|gangster/i },
+  { id: 'documental', label: 'Documental', re: /docu|dokument/i },
+  { id: 'drama', label: 'Drama', re: /drama|drame|dramat/i },
+  { id: 'suspense', label: 'Suspense y misterio', re: /myster|misterio|myst[eè]re|thriller|suspen/i },
+  { id: 'cifi', label: 'Ciencia ficción y fantasía', re: /sci-?fi|ciencia|science|fantas|fantasy/i },
+  { id: 'terror', label: 'Terror', re: /horror|terror|horreur|miedo/i },
+  { id: 'romance', label: 'Romance', re: /roman(ce|tic|ti[ck])|rom[aá]nti/i },
+  { id: 'familia', label: 'Infantil y familia', re: /family|famil|kids|infantil|ni[nñ]os|enfant|kinder/i },
+  { id: 'belico', label: 'Bélico y política', re: /\bwar\b|b[eé]lic|guerra|politic|krieg/i },
+  { id: 'historia', label: 'Historia', re: /histor/i },
+  { id: 'western', label: 'Western', re: /western|oeste/i },
+  { id: 'musica', label: 'Música', re: /music|m[uú]sic|musik|concierto/i },
+  { id: 'reality', label: 'Reality', re: /reality|telerrealidad/i },
+  { id: 'navidad', label: 'Navidad', re: /navidad|christmas|weihnacht|no[eë]l/i },
+]
+
+export function genresOf(text: string | null | undefined): string[] {
+  if (!text) return []
+  return GENRES.filter((g) => g.re.test(text)).map((g) => g.id)
 }
 
 export interface Catalog {
@@ -108,6 +136,7 @@ export function buildCatalog(kind: Kind, rawCats: unknown, rawItems: unknown): C
         const t = vStr(r.tmdb) ?? vStr(r.tmdb_id)
         return t && t !== '0' ? t : null
       })(),
+      genres: genresOf(vStr(r.genre)),
     })
   }
   if (kind === 'live') items.sort((a, b) => a.num - b.num)
@@ -120,15 +149,48 @@ export function buildCatalog(kind: Kind, rawCats: unknown, rawItems: unknown): C
     if (!id || !counts.get(id)) continue
     categories.push({ id, name: vStr(c.category_name) ?? id, count: counts.get(id)! })
   }
+  // las películas no traen género: lo sacamos de categorías como "ES - PELÍCULAS TERROR"
+  if (kind !== 'live') {
+    const catGenres = new Map<string, string[]>()
+    for (const c of categories) {
+      const g = genresOf(c.name.replace(/^[^-]*-\s*/, '')) // sin el prefijo de idioma
+      if (g.length) catGenres.set(c.id, g)
+    }
+    if (catGenres.size)
+      for (const it of items)
+        for (const c of it.cats) for (const g of catGenres.get(c) ?? []) if (!it.genres.includes(g)) it.genres.push(g)
+  }
   return { kind, categories, items }
 }
 
-export function filterItems(cat: Catalog, category?: string | null, lang?: string | null): CItem[] {
+export interface Facets {
+  /** géneros elegidos (vale cualquiera de ellos) */
+  genres?: string[]
+  minRating?: number
+  yearFrom?: number
+  yearTo?: number
+}
+
+export function filterItems(cat: Catalog, category?: string | null, lang?: string | null, f: Facets = {}): CItem[] {
   let langIds: Set<string> | null = null
   if (lang && !category) langIds = new Set(cat.categories.filter((c) => matchesLang(c.name, lang)).map((c) => c.id))
+  const gs = f.genres?.length ? f.genres : null
   return cat.items.filter(
-    (i) => (!category || i.cats.includes(category)) && (!langIds || i.cats.some((c) => langIds!.has(c))),
+    (i) =>
+      (!category || i.cats.includes(category)) &&
+      (!langIds || i.cats.some((c) => langIds!.has(c))) &&
+      (!gs || i.genres.some((g) => gs.includes(g))) &&
+      (!f.minRating || (i.rating !== null && i.rating >= f.minRating)) &&
+      (!f.yearFrom || (i.year !== null && i.year >= f.yearFrom)) &&
+      (!f.yearTo || (i.year !== null && i.year <= f.yearTo)),
   )
+}
+
+/** Géneros presentes (con cuántos títulos) para lo que se está viendo. */
+export function genreCounts(list: CItem[]): { id: string; label: string; count: number }[] {
+  const n = new Map<string, number>()
+  for (const it of list) for (const g of it.genres) n.set(g, (n.get(g) ?? 0) + 1)
+  return GENRES.filter((g) => n.get(g.id)).map((g) => ({ id: g.id, label: g.label, count: n.get(g.id)! }))
 }
 
 function stripPrefix(n: string) {
@@ -160,9 +222,14 @@ export function sortItems(list: CItem[], sort?: string): CItem[] {
     case 'name':
       return l.sort((a, b) => (a.norm < b.norm ? -1 : a.norm > b.norm ? 1 : 0))
     case 'rating':
-      return l.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0))
+      return l.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || b.added - a.added)
+    case 'rating_asc':
+      // sin nota, al final
+      return l.sort((a, b) => (a.rating ?? 99) - (b.rating ?? 99) || b.added - a.added)
     case 'year':
       return l.sort((a, b) => (b.year ?? 0) - (a.year ?? 0) || b.added - a.added)
+    case 'year_asc':
+      return l.sort((a, b) => (a.year ?? 9999) - (b.year ?? 9999) || b.added - a.added)
     default:
       return l
   }

@@ -2054,3 +2054,100 @@ h2 {
   transform: none;
   margin: 0;
 }
+
+/* ---------- filtros de Películas / Series ---------- */
+.filter-pill {
+  flex-shrink: 0;
+}
+.filter-pill.on {
+  background: var(--text);
+  color: var(--bg);
+  border-color: var(--text);
+}
+.active-filters {
+  margin-top: 8px;
+}
+.chip.small {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.filter-sheet h4 {
+  margin: 18px 8px 10px;
+  font-size: 14px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.filter-sheet h4 .small {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 500;
+}
+.filter-sheet h4:first-child {
+  margin-top: 4px;
+}
+.filter-body .chips {
+  padding: 0 8px;
+}
+.chip-count {
+  opacity: 0.55;
+  font-weight: 500;
+  margin-left: 2px;
+}
+.filter-actions {
+  display: flex;
+  gap: 10px;
+  padding: 12px 0 calc(4px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+}
+.filter-actions .btn {
+  flex: 1;
+  justify-content: center;
+}
+.filter-actions .btn.primary {
+  flex: 2;
+}
+
+/* ---------- Inicio: explorar por género ---------- */
+.genre-strip {
+  margin-bottom: 26px;
+}
+.genre-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.genre-head h2 {
+  font-size: 19px;
+}
+.genre-strip .chips {
+  margin: 0 -16px;
+  padding: 0 16px 2px;
+}
+.seg {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--bg-3);
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.seg button {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.seg button.on {
+  background: var(--text);
+  color: var(--bg);
+}

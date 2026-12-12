@@ -77,8 +77,18 @@ interface State {
   searches: string[]
   /** categoría elegida en cada sección, por lista */
   cats: Record<string, string>
+  /** filtros de Películas y Series (género, nota, años) */
+  filters: Partial<Record<Kind, Filters>>
   settings: Settings
 }
+
+export interface Filters {
+  genres: string[]
+  minRating: number
+  /** década o tramo de años: "" | "2020" (desde) | "2010-2019"… */
+  years: string
+}
+export const NO_FILTERS: Filters = { genres: [], minRating: 0, years: '' }
 
 const KEY = 'carlatv:v1'
 
@@ -91,6 +101,7 @@ const defaults: State = {
   hidden: {},
   searches: [],
   cats: {},
+  filters: {},
   settings: { lang: '', sortMovies: 'added', sortSeries: 'added', forceCompat: false, server: { url: '', token: null }, relay: { url: '', key: '' }, audioLang: 'es', subLang: '', autoNext: true },
 }
 
@@ -215,6 +226,9 @@ export const store = {
   },
   removeSearch(q: string | null) {
     set((s) => ({ searches: q === null ? [] : s.searches.filter((x) => x !== q) }))
+  },
+  setFilters(kind: Kind, f: Filters | null) {
+    set((s) => ({ filters: { ...s.filters, [kind]: f ?? undefined } }))
   },
   setCat(pid: string, kind: Kind, id: string | null) {
     set((s) => {

@@ -37,6 +37,7 @@ const paths: Record<string, string> = {
   refresh: 'M20 11A8 8 0 0 0 5.3 7M4 4v4h4M4 13a8 8 0 0 0 14.7 4M20 20v-4h-4',
   external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
   sort: 'M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4',
+  filter: 'M4 6h16M7 12h10M10 18h4',
   next: 'M5 4v16l10-8zM19 4v16',
   info: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7.5v.5',
   // iconos para identificar listas
