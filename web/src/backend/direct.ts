@@ -2,7 +2,7 @@ import { getState } from '../store'
 import { ApiError, type Account, type Kind } from '../api'
 import { epg, movieInfo, seriesInfo, vNum, vStr, type HomeRow } from './core'
 import { imageUrl } from './images'
-import { normalizeServerUrl, playlistId, type Backend, type Creds, type Facets } from './index'
+import { normalizeServerUrl, playlistId, type Backend, type Creds, type Facets, type SearchOpts } from './index'
 
 interface Conn {
   base: string
@@ -136,8 +136,8 @@ export class DirectBackend implements Backend {
     return this.rpc<Awaited<ReturnType<Backend['items']>>>({ op: 'items', pid, creds: this.creds(pid), kind, ...q })
   }
 
-  search(pid: string, q: string, lang?: string, limit = 40) {
-    return this.rpc<Awaited<ReturnType<Backend['search']>>>({ op: 'search', pid, creds: this.creds(pid), q, lang, limit })
+  search(pid: string, q: string, lang?: string, limit = 40, opts?: SearchOpts) {
+    return this.rpc<Awaited<ReturnType<Backend['search']>>>({ op: 'search', pid, creds: this.creds(pid), q, lang, limit, ...opts })
   }
 
   genres(pid: string, kind: Kind, category?: string, lang?: string) {

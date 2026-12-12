@@ -4,7 +4,7 @@
 // a las consultas de paginación y búsqueda.
 
 import type { Kind } from '../api'
-import { buildCatalog, filterItems, genreCounts, homeRows, ratingCounts, yearCounts, search, sortItems, toItem, type Catalog } from './core'
+import { buildCatalog, filterItems, genreCounts, homeRows, ratingCounts, yearCounts, search, sortItems, toItem, type Catalog, type CItem } from './core'
 import { imageUrl } from './images'
 
 const TTL = 6 * 3600 * 1000
@@ -122,7 +122,18 @@ type Msg =
       years?: number[]
     }
   | { op: 'genres'; pid: string; creds: Creds; kind: Kind; category?: string; lang?: string }
-  | { op: 'search'; pid: string; creds: Creds; q: string; lang?: string; limit?: number }
+  | {
+      op: 'search'
+      pid: string
+      creds: Creds
+      q: string
+      lang?: string
+      limit?: number
+      genres?: string[]
+      ratings?: number[]
+      years?: number[]
+      sort?: string
+    }
   | { op: 'home'; pid: string; creds: Creds; lang?: string }
 
 async function handle(m: Msg): Promise<unknown> {
@@ -156,10 +167,21 @@ async function handle(m: Msg): Promise<unknown> {
       const kinds: Kind[] = ['live', 'movie', 'series']
       const cats = await Promise.all(kinds.map((k) => catalog(m.pid, m.creds, k)))
       const out: Record<string, unknown> = {}
+      const filtering = !!(m.genres?.length || m.ratings?.length || m.years?.length)
+      const found: CItem[] = []
       kinds.forEach((k, i) => {
-        const hits = search(filterItems(cats[i], null, m.lang), m.q)
+        let hits = search(filterItems(cats[i], null, m.lang), m.q)
+        if (k !== 'live') found.push(...hits)
+        // los canales no tienen género, nota ni año: con filtros no se muestran
+        if (k === 'live' && filtering) hits = []
+        if (k !== 'live' && filtering) {
+          const keep = new Set(filterItems({ ...cats[i], items: hits }, null, null, m))
+          hits = hits.filter((h) => keep.has(h))
+        }
+        if (k !== 'live' && m.sort) hits = sortItems(hits, m.sort)
         out[k] = { total: hits.length, items: hits.slice(0, m.limit ?? 40).map((it) => toItem(it, k, imageUrl)) }
       })
+      out.facets = { genres: genreCounts(found), ratings: ratingCounts(found), years: yearCounts(found) }
       return out
     }
   }

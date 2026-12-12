@@ -79,7 +79,7 @@ export class ServerBackend implements Backend {
     const p = new URLSearchParams({ q, limit: String(limit) })
     if (lang) p.set('lang', lang)
     const r = await this.req<Awaited<ReturnType<Backend['search']>>>(`/p/${pid}/search?${p}`)
-    Object.values(r).forEach((x) => this.fixItems(x))
+    ;(['live', 'movie', 'series'] as const).forEach((k) => r[k] && this.fixItems(r[k]))
     return r
   }
   async movie(pid: string, id: number) {

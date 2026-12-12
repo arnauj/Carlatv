@@ -2124,3 +2124,14 @@ h2 {
   max-height: 92%;
   height: 92%;
 }
+
+.filter-note {
+  margin-top: 6px;
+}
+/* en la app instalada del iPhone, inset:0 no siempre llega al borde inferior */
+@media (display-mode: standalone) {
+  .sheet-backdrop {
+    bottom: auto;
+    height: 100lvh;
+  }
+}

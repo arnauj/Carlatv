@@ -72,7 +72,10 @@ export interface Account {
   message: string | null
 }
 
-export type SearchResult = Record<Kind, { total: number; items: Item[] }>
+export type SearchResult = Record<Kind, { total: number; items: Item[] }> & {
+  /** géneros, notas y años de las películas y series encontradas (antes de filtrar) */
+  facets?: import('./backend').Facets
+}
 
 export class ApiError extends Error {
   status: number

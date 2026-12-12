@@ -32,6 +32,15 @@ export interface GenreCount {
   count: number
 }
 
+/** Filtros y orden de la búsqueda (solo afectan a películas y series). */
+export interface SearchOpts {
+  genres?: string[]
+  ratings?: number[]
+  years?: number[]
+  /** '' = por relevancia */
+  sort?: string
+}
+
 export interface Facets {
   genres: GenreCount[]
   ratings: { band: number; count: number }[]
@@ -46,7 +55,7 @@ export interface Backend {
   account(pid: string): Promise<Account>
   categories(pid: string, kind: Kind, refresh?: boolean): Promise<{ total: number; categories: Category[] }>
   items(pid: string, kind: Kind, q: ItemsQuery): Promise<Page>
-  search(pid: string, q: string, lang?: string, limit?: number): Promise<SearchResult>
+  search(pid: string, q: string, lang?: string, limit?: number, opts?: SearchOpts): Promise<SearchResult>
   movie(pid: string, id: number): Promise<MovieInfo>
   series(pid: string, id: number): Promise<SeriesInfo>
   epg(pid: string, id: number): Promise<EpgEntry[]>
@@ -84,7 +93,7 @@ export const api: Backend = {
   account: (pid) => cur().account(pid),
   categories: (pid, k, r) => cur().categories(pid, k, r),
   items: (pid, k, q) => cur().items(pid, k, q),
-  search: (pid, q, l, n) => cur().search(pid, q, l, n),
+  search: (pid, q, l, n, o) => cur().search(pid, q, l, n, o),
   movie: (pid, id) => cur().movie(pid, id),
   series: (pid, id) => cur().series(pid, id),
   epg: (pid, id) => cur().epg(pid, id),

@@ -13,6 +13,8 @@ export const SORTS = [
   { id: 'year_asc', label: 'Año ↑' },
 ]
 
+export const SEARCH_SORTS = [{ id: '', label: 'Relevancia' }, ...SORTS]
+
 export function ratingLabel(b: number) {
   return b === 0 ? '★ menos de 5' : b === 9 ? '★ 9 o más' : `★ ${b} a ${b + 1}`
 }
@@ -31,9 +33,11 @@ export function FilterSheet({
   value,
   sort,
   facets,
+  sorts = SORTS,
   onApply,
   onClose,
 }: {
+  sorts?: { id: string; label: string }[]
   value: Filters
   sort: string
   /** géneros, notas y años disponibles (null = cargando) */
@@ -42,7 +46,7 @@ export function FilterSheet({
   onClose: () => void
 }) {
   const [f, setF] = useState(value)
-  const [s, setS] = useState(SORTS.some((o) => o.id === sort) ? sort : 'added')
+  const [s, setS] = useState(sorts.some((o) => o.id === sort) ? sort : sorts[0].id)
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     addEventListener('keydown', k)
@@ -71,7 +75,7 @@ export function FilterSheet({
         <div className="sheet-list filter-body">
           <h4>Ordenar por</h4>
           <div className="chips wrap">
-            {SORTS.map((o) => (
+            {sorts.map((o) => (
               <button key={o.id} className={`chip ${s === o.id ? 'on' : ''}`} onClick={() => setS(o.id)}>
                 {o.label}
               </button>
@@ -137,7 +141,7 @@ export function FilterSheet({
             className="btn"
             onClick={() => {
               setF(NO_FILTERS)
-              setS('added')
+              setS(sorts[0].id)
             }}
           >
             Limpiar

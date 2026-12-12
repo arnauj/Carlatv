@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, type Kind, type SearchResult } from '../api'
 import { ChannelCard, ErrorBox, PosterCard, Spinner } from '../components/Cards'
+import { activeCount, FilterSheet, ratingLabel, SEARCH_SORTS } from '../components/FilterSheet'
 import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
 import { go } from '../router'
-import { store, useStore } from '../store'
+import { GENRES } from '../backend/core'
+import { cleanFilters, NO_FILTERS, store, useStore } from '../store'
 
+const GENRE_LABELS: Record<string, string> = Object.fromEntries(GENRES.map((g) => [g.id, g.label]))
 const LABEL: Record<Kind, string> = { live: 'TV en vivo', movie: 'Películas', series: 'Series' }
 
 export function Search({ visible }: { visible: boolean }) {
@@ -19,6 +22,12 @@ export function Search({ visible }: { visible: boolean }) {
   const [error, setError] = useState<string | null>(null)
   const [tab, setTab] = useState<Kind | 'all'>('all')
   const input = useRef<HTMLInputElement>(null)
+  const saved = useStore((s) => s.filters.search)
+  const filters = useMemo(() => (saved ? cleanFilters(saved) : NO_FILTERS), [saved])
+  const sort = useStore((s) => s.settings.sortSearch ?? '')
+  const [fsheet, setFsheet] = useState(false)
+  const nf = activeCount(filters)
+  const fkey = JSON.stringify([filters, sort])
 
   useEffect(() => {
     if (visible && !q) input.current?.focus()
@@ -36,7 +45,12 @@ export function Search({ visible }: { visible: boolean }) {
       setLoading(true)
       setError(null)
       api
-        .search(pid, q, onlyLang && lang ? lang : undefined, 60)
+        .search(pid, q, onlyLang && lang ? lang : undefined, 60, {
+          genres: filters.genres,
+          ratings: filters.ratings,
+          years: filters.years,
+          sort: sort || undefined,
+        })
         .then((r) => !off && setRes(r))
         .catch((e) => !off && setError(e.message))
         .finally(() => !off && setLoading(false))
@@ -45,7 +59,10 @@ export function Search({ visible }: { visible: boolean }) {
       off = true
       clearTimeout(t)
     }
-  }, [q, pid, lang, onlyLang])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q, pid, lang, onlyLang, fkey])
+  const setF = (f: typeof filters) => store.setFilters('search', activeCount(f) ? f : null)
+  const sortLabel = SEARCH_SORTS.find((s) => s.id === sort)?.label ?? 'Relevancia'
 
   // sugerencias del historial mientras se escribe
   const ql = q.trim().toLowerCase()
@@ -98,6 +115,34 @@ export function Search({ visible }: { visible: boolean }) {
             )}
           </div>
         )}
+        {(res || nf > 0) && (
+          <div className="chips active-filters">
+            <button className={`chip small filter-chip ${nf || sort ? 'on' : ''}`} onClick={() => setFsheet(true)}>
+              <Icon name="filter" size={14} /> {nf ? `Filtros · ${nf}` : 'Filtrar y ordenar'}
+            </button>
+            {sort && (
+              <button className="chip on small" onClick={() => store.setSettings({ sortSearch: '' })}>
+                <Icon name="sort" size={14} /> {sortLabel} <Icon name="close" size={12} />
+              </button>
+            )}
+            {filters.genres.map((g) => (
+              <button key={g} className="chip on small" onClick={() => setF({ ...filters, genres: filters.genres.filter((x) => x !== g) })}>
+                {res?.facets?.genres.find((x) => x.id === g)?.label ?? GENRE_LABELS[g] ?? g} <Icon name="close" size={12} />
+              </button>
+            ))}
+            {filters.ratings.map((r) => (
+              <button key={r} className="chip on small" onClick={() => setF({ ...filters, ratings: filters.ratings.filter((x) => x !== r) })}>
+                {ratingLabel(r)} <Icon name="close" size={12} />
+              </button>
+            ))}
+            {filters.years.map((y) => (
+              <button key={y} className="chip on small" onClick={() => setF({ ...filters, years: filters.years.filter((x) => x !== y) })}>
+                {y} <Icon name="close" size={12} />
+              </button>
+            ))}
+          </div>
+        )}
+        {nf > 0 && res && <p className="muted small filter-note">Con filtros solo se muestran películas y series.</p>}
       </header>
 
       {suggest.length > 0 && (
@@ -176,7 +221,26 @@ export function Search({ visible }: { visible: boolean }) {
             </section>
           ),
         )}
-      {res && totalAll === 0 && !loading && <p className="muted center pad">Sin resultados para «{q}».</p>}
+      {res && totalAll === 0 && !loading && (
+        <p className="muted center pad">
+          Sin resultados para «{q}»{nf ? ' con estos filtros' : ''}.
+        </p>
+      )}
+
+      {fsheet && (
+        <FilterSheet
+          value={filters}
+          sort={sort}
+          sorts={SEARCH_SORTS}
+          facets={res?.facets ?? (res ? { genres: [], ratings: [], years: [] } : null)}
+          onClose={() => setFsheet(false)}
+          onApply={(f, s) => {
+            setF(f)
+            store.setSettings({ sortSearch: s })
+            setFsheet(false)
+          }}
+        />
+      )}
     </div>
   )
 }

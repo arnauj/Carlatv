@@ -52,6 +52,8 @@ export interface Settings {
   lang: string
   sortMovies: string
   sortSeries: string
+  /** orden de la búsqueda ('' = relevancia) */
+  sortSearch: string
   forceCompat: boolean
   /** Servidor CarlaTV opcional (Rust). Vacío = modo directo. */
   server: { url: string; token: string | null }
@@ -78,7 +80,7 @@ interface State {
   /** categoría elegida en cada sección, por lista */
   cats: Record<string, string>
   /** filtros de Películas y Series (género, nota, años) */
-  filters: Partial<Record<Kind, Filters>>
+  filters: Partial<Record<Kind | 'search', Filters>>
   settings: Settings
 }
 
@@ -114,7 +116,7 @@ const defaults: State = {
   searches: [],
   cats: {},
   filters: {},
-  settings: { lang: '', sortMovies: 'added', sortSeries: 'added', forceCompat: false, server: { url: '', token: null }, relay: { url: '', key: '' }, audioLang: 'es', subLang: '', autoNext: true },
+  settings: { lang: '', sortMovies: 'added', sortSeries: 'added', sortSearch: '', forceCompat: false, server: { url: '', token: null }, relay: { url: '', key: '' }, audioLang: 'es', subLang: '', autoNext: true },
 }
 
 function load(): State {
@@ -239,7 +241,7 @@ export const store = {
   removeSearch(q: string | null) {
     set((s) => ({ searches: q === null ? [] : s.searches.filter((x) => x !== q) }))
   },
-  setFilters(kind: Kind, f: Filters | null) {
+  setFilters(kind: Kind | 'search', f: Filters | null) {
     set((s) => ({ filters: { ...s.filters, [kind]: f ?? undefined } }))
   },
   setCat(pid: string, kind: Kind, id: string | null) {
