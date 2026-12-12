@@ -1,6 +1,6 @@
 import Hls from 'hls.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, cleanTitle, type EpgEntry } from '../api'
+import { api, cleanTitle, formatTime, type EpgEntry } from '../api'
 import { useApp, type PlayRequest } from '../ctx'
 import { store, useStore } from '../store'
 import { Icon } from './Icon'
@@ -74,6 +74,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   /** en modo compat, segundo del contenido en el que empieza el stream */
   const [offset, setOffset] = useState(0)
   const [startAt, setStartAt] = useState(req.resume ?? 0)
+  /** reanudando: el vídeo aún no ha llegado a este segundo (se muestra ya en la barra) */
+  const [resuming, setResuming] = useState<number | null>(req.resume && req.resume > 1 ? req.resume : null)
   const [playing, setPlaying] = useState(false)
   const [waiting, setWaiting] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -188,6 +190,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     setError(null)
     setWaiting(true)
     setEnded(false)
+    setResuming(!live && mode !== 'compat' && startAt > 1 ? startAt : null)
 
     let currentSrc = ''
     let unwatch = () => {}
@@ -454,7 +457,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   }, [pid, live, req.id])
 
   // ---------- progreso ----------
-  const position = casting && cast ? cast.time : offset + time
+  const position = casting && cast ? cast.time : resuming !== null ? resuming : offset + time
   if (!casting && position > 0) localPos.current = position
   const watchedDone = useRef(false)
   const markWatched = useCallback(() => {
@@ -521,6 +524,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     }
     const v = video.current
     if (!v || live) return
+    setResuming(null)
     target = Math.max(0, duration ? Math.min(target, duration - 1) : target)
     if (mode === 'compat') {
       const local = target - offset
@@ -813,7 +817,12 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           if (e.currentTarget.playbackRate !== rate) e.currentTarget.playbackRate = rate
         }}
         onCanPlay={() => setWaiting(false)}
-        onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
+        onTimeUpdate={(e) => {
+          const t = e.currentTarget.currentTime
+          setTime(t)
+          // ya ha llegado al punto en el que se dejó
+          if (resuming !== null && !e.currentTarget.seeking && Math.abs(t - resuming) < 15) setResuming(null)
+        }}
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration
           if (!req.duration && isFinite(d) && mode !== 'compat') setDuration(d)
@@ -836,7 +845,14 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         }}
       />
 
-      {waiting && !error && !casting && <div className="player-spinner" />}
+      {resuming !== null && !error && !casting ? (
+        <div className="player-resume">
+          <div className="player-spinner" />
+          <span>Reanudando en {formatTime(resuming)}…</span>
+        </div>
+      ) : (
+        waiting && !error && !casting && <div className="player-spinner" />
+      )}
       {waiting && !error && !casting && busyMsg && <div className="player-busy">{busyMsg}</div>}
       {ripple && (
         <div key={ripple.n} className={`tap-ripple ${ripple.side}`}>
@@ -917,7 +933,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
             )}
           </div>
         </div>
-      ) : (
+      ) : resuming !== null && !casting ? null : (
         <div className="player-center">
           {live && channels.length > 1 && (
             <button className="icon-btn big glass" onClick={() => zapBy(-1)} aria-label="Canal anterior">

@@ -2034,3 +2034,23 @@ h2 {
 .ch-text strong {
   font-size: 14px;
 }
+
+/* reanudando en el punto guardado */
+.player-resume {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  pointer-events: none;
+  font-weight: 600;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+}
+.player-resume .player-spinner {
+  position: static;
+  transform: none;
+  margin: 0;
+}
