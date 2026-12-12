@@ -1,5 +1,5 @@
 import { ApiError, type Kind } from '../api'
-import type { Backend, GenreCount } from './index'
+import type { Backend, Facets } from './index'
 import type { HomeRow } from './core'
 
 /** Cliente del servidor CarlaTV en Rust (puede estar en otro dominio). */
@@ -67,8 +67,8 @@ export class ServerBackend implements Backend {
     for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== null && v !== '') p.set(k, String(v))
     return this.fixItems(await this.req<Awaited<ReturnType<Backend['items']>>>(`/p/${pid}/items/${kind}?${p}`))
   }
-  async genres(): Promise<GenreCount[]> {
-    return [] // el servidor Rust aún no los calcula
+  async genres(): Promise<Facets> {
+    return { genres: [], years: [] } // el servidor Rust aún no los calcula
   }
 
   async home(): Promise<HomeRow[]> {

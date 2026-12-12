@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { GenreCount } from '../backend'
+import type { Facets } from '../backend'
 import { NO_FILTERS, type Filters } from '../store'
 import { Icon } from './Icon'
 
@@ -9,33 +9,19 @@ export const SORTS = [
   { id: 'name', label: 'A-Z' },
   { id: 'rating', label: 'Nota ↓' },
   { id: 'rating_asc', label: 'Nota ↑' },
-  { id: 'year', label: 'Año ↓' },
-  { id: 'year_asc', label: 'Año ↑' },
 ]
 
 export const RATINGS = [0, 5, 6, 7, 8]
 
-const THIS_YEAR = new Date().getFullYear()
-export const YEARS = [
-  { id: '', label: 'Todos' },
-  { id: `${THIS_YEAR - 1}`, label: `${THIS_YEAR - 1} y ${THIS_YEAR}` },
-  { id: '2020', label: 'Desde 2020' },
-  { id: '2010-2019', label: '2010–2019' },
-  { id: '2000-2009', label: '2000–2009' },
-  { id: '1990-1999', label: 'Años 90' },
-  { id: '1980-1989', label: 'Años 80' },
-  { id: '0-1979', label: 'Antes de 1980' },
-]
-
-/** "2010-2019" → { yearFrom: 2010, yearTo: 2019 }; "2020" → desde 2020 */
+/** Año exacto ("2023"); los tramos antiguos ("2010-2019") se siguen entendiendo. */
 export function yearRange(y: string): { yearFrom?: number; yearTo?: number } {
   if (!y) return {}
   const [a, b] = y.split('-').map(Number)
-  return { yearFrom: a || undefined, yearTo: b || undefined }
+  return { yearFrom: a || undefined, yearTo: (y.includes('-') ? b : a) || undefined }
 }
 
 export function yearLabel(y: string) {
-  return YEARS.find((x) => x.id === y)?.label ?? y
+  return y.replace('-', '–')
 }
 
 export function activeCount(f: Filters) {
@@ -45,19 +31,26 @@ export function activeCount(f: Filters) {
 export function FilterSheet({
   value,
   sort,
-  genres,
+  facets,
   onApply,
   onClose,
 }: {
   value: Filters
   sort: string
-  /** géneros disponibles (null = cargando) */
-  genres: GenreCount[] | null
+  /** géneros y años disponibles (null = cargando) */
+  facets: Facets | null
   onApply: (f: Filters, sort: string) => void
   onClose: () => void
 }) {
   const [f, setF] = useState(value)
-  const [s, setS] = useState(sort)
+  const [s, setS] = useState(SORTS.some((o) => o.id === sort) ? sort : 'added')
+  const genres = facets?.genres ?? null
+  const years = facets?.years ?? null
+  // el año elegido, a la vista al abrir
+  const yearsRow = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    yearsRow.current?.querySelector('.chip.on')?.scrollIntoView({ inline: 'center', block: 'nearest' })
+  }, [years])
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     addEventListener('keydown', k)
@@ -108,11 +101,24 @@ export function FilterSheet({
             ))}
           </div>
 
-          <h4>Año</h4>
-          <div className="chips wrap">
-            {YEARS.map((y) => (
-              <button key={y.id} className={`chip ${f.years === y.id ? 'on' : ''}`} onClick={() => setF({ ...f, years: y.id })}>
-                {y.label}
+          <h4>
+            Año <span className="muted small">· desliza para ver más</span>
+          </h4>
+          <div className="chips years-row" ref={yearsRow}>
+            <button className={`chip ${!f.years ? 'on' : ''}`} onClick={() => setF({ ...f, years: '' })}>
+              Todos
+            </button>
+            {years === null && <span className="muted small">Cargando…</span>}
+            {f.years && !years?.some((y) => String(y.year) === f.years) && (
+              <button className="chip on">{yearLabel(f.years)}</button>
+            )}
+            {years?.map((y) => (
+              <button
+                key={y.year}
+                className={`chip ${f.years === String(y.year) ? 'on' : ''}`}
+                onClick={() => setF({ ...f, years: String(y.year) })}
+              >
+                {y.year} <span className="chip-count">{y.count.toLocaleString('es')}</span>
               </button>
             ))}
           </div>

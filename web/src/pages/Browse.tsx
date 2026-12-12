@@ -3,7 +3,7 @@ import { api, type Category, type Item, type Kind } from '../api'
 import { ChannelCard, ErrorBox, PosterCard, SkeletonGrid, Spinner } from '../components/Cards'
 import { CategorySheet } from '../components/CategorySheet'
 import { activeCount, FilterSheet, SORTS, yearLabel, yearRange } from '../components/FilterSheet'
-import type { GenreCount } from '../backend'
+import type { Facets } from '../backend'
 import { GENRES } from '../backend/core'
 import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
@@ -22,7 +22,7 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
   const savedFilters = useStore((s) => s.filters[kind])
   const filters: Filters = kind === 'live' ? NO_FILTERS : (savedFilters ?? NO_FILTERS)
   const [fsheet, setFsheet] = useState(false)
-  const [genres, setGenres] = useState<GenreCount[] | null>(null)
+  const [facets, setFacets] = useState<Facets | null>(null)
 
   const [categories, setCategories] = useState<Category[] | null>(null)
   const [catTotal, setCatTotal] = useState(0)
@@ -100,12 +100,12 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
   // géneros disponibles para la categoría / idioma actuales
   useEffect(() => {
     if (!fsheet || kind === 'live') return
-    setGenres(null)
+    setFacets(null)
     let off = false
     api
       .genres(pid, kind, category ?? undefined, category ? undefined : lang || undefined)
-      .then((g) => !off && setGenres(g))
-      .catch(() => !off && setGenres([]))
+      .then((g) => !off && setFacets(g))
+      .catch(() => !off && setFacets({ genres: [], years: [] }))
     return () => {
       off = true
     }
@@ -113,8 +113,13 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
 
   const setSort = (v: string) => store.setSettings(kind === 'movie' ? { sortMovies: v } : { sortSeries: v })
   const nf = activeCount(filters)
-  const genreLabel = (id: string) => genres?.find((g) => g.id === id)?.label ?? GENRE_LABELS[id] ?? id
+  const genreLabel = (id: string) => facets?.genres.find((g) => g.id === id)?.label ?? GENRE_LABELS[id] ?? id
   const sortLabel = SORTS.find((s) => s.id === sort)?.label ?? 'Recientes'
+  // los órdenes por año ya no existen (ahora se elige el año exacto)
+  useEffect(() => {
+    if (kind !== 'live' && !SORTS.some((s) => s.id === sort)) setSort('added')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kind, sort])
   useEffect(() => {
     if (!visible || key === loadedKey) return
     setLoadedKey(key)
@@ -233,7 +238,7 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
         <FilterSheet
           value={filters}
           sort={sort}
-          genres={genres}
+          facets={facets}
           onClose={() => setFsheet(false)}
           onApply={(f, s) => {
             store.setFilters(kind, activeCount(f) ? f : null)

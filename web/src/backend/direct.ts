@@ -2,7 +2,7 @@ import { getState } from '../store'
 import { ApiError, type Account, type Kind } from '../api'
 import { epg, movieInfo, seriesInfo, vNum, vStr, type HomeRow } from './core'
 import { imageUrl } from './images'
-import { normalizeServerUrl, playlistId, type Backend, type Creds, type GenreCount } from './index'
+import { normalizeServerUrl, playlistId, type Backend, type Creds, type Facets } from './index'
 
 interface Conn {
   base: string
@@ -141,7 +141,7 @@ export class DirectBackend implements Backend {
   }
 
   genres(pid: string, kind: Kind, category?: string, lang?: string) {
-    return this.rpc<GenreCount[]>({ op: 'genres', pid, creds: this.creds(pid), kind, category, lang })
+    return this.rpc<Facets>({ op: 'genres', pid, creds: this.creds(pid), kind, category, lang })
   }
 
   home(pid: string, lang?: string) {

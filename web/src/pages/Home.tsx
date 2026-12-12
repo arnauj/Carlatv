@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { api, cleanTitle, type Item } from '../api'
-import type { GenreCount, HomeRow } from '../backend'
+import type { HomeRow } from '../backend'
 import { ActionSheet, ChannelCard, PosterCard, RankCard, Row, SkeletonRow } from '../components/Cards'
 import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
 import { go } from '../router'
-import { getState, NO_FILTERS, store, useStore, type Progress, type SavedItem } from '../store'
+import { getState, store, useStore, type Progress, type SavedItem } from '../store'
 import { episodeRequest, planSeries } from '../seriesPlan'
 
 const EMPTY: SavedItem[] = []
@@ -22,24 +22,6 @@ export function Home({ visible }: { visible: boolean }) {
   const [movies, setMovies] = useState<Item[]>([])
   const [series, setSeries] = useState<Item[]>([])
   const [extra, setExtra] = useState<HomeRow[] | null>(null)
-  const [genreKind, setGenreKind] = useState<'movie' | 'series'>('movie')
-  const [genres, setGenres] = useState<GenreCount[] | null>(null)
-  useEffect(() => {
-    if (!visible) return
-    let off = false
-    api
-      .genres(pid, genreKind, undefined, lang || undefined)
-      .then((g) => !off && setGenres(g))
-      .catch(() => !off && setGenres([]))
-    return () => {
-      off = true
-    }
-  }, [visible, pid, genreKind, lang])
-  const openGenre = (id: string) => {
-    store.setCat(pid, genreKind, null)
-    store.setFilters(genreKind, { ...NO_FILTERS, genres: [id] })
-    go({ name: genreKind === 'movie' ? 'movies' : 'series' })
-  }
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -152,29 +134,6 @@ export function Home({ visible }: { visible: boolean }) {
           <Icon name="layers" size={26} /> Series
         </button>
       </nav>
-
-      {genres && genres.length > 0 && (
-        <section className="genre-strip">
-          <div className="genre-head">
-            <h2>Explorar por género</h2>
-            <div className="seg">
-              <button className={genreKind === 'movie' ? 'on' : ''} onClick={() => setGenreKind('movie')}>
-                Películas
-              </button>
-              <button className={genreKind === 'series' ? 'on' : ''} onClick={() => setGenreKind('series')}>
-                Series
-              </button>
-            </div>
-          </div>
-          <div className="chips">
-            {genres.map((g) => (
-              <button key={g.id} className="chip" onClick={() => openGenre(g.id)}>
-                {g.label}
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
 
       {continueList.length > 0 && (
         <Row title="Continuar viendo">

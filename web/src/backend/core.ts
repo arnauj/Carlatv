@@ -186,6 +186,13 @@ export function filterItems(cat: Catalog, category?: string | null, lang?: strin
   )
 }
 
+/** Años presentes (con cuántos títulos), del más reciente al más antiguo. */
+export function yearCounts(list: CItem[]): { year: number; count: number }[] {
+  const n = new Map<number, number>()
+  for (const it of list) if (it.year) n.set(it.year, (n.get(it.year) ?? 0) + 1)
+  return [...n].sort((a, b) => b[0] - a[0]).map(([year, count]) => ({ year, count }))
+}
+
 /** Géneros presentes (con cuántos títulos) para lo que se está viendo. */
 export function genreCounts(list: CItem[]): { id: string; label: string; count: number }[] {
   const n = new Map<string, number>()

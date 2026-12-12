@@ -2113,41 +2113,10 @@ h2 {
   flex: 2;
 }
 
-/* ---------- Inicio: explorar por género ---------- */
-.genre-strip {
-  margin-bottom: 26px;
-}
-.genre-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-.genre-head h2 {
-  font-size: 19px;
-}
-.genre-strip .chips {
-  margin: 0 -16px;
+
+.filter-body .years-row {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  margin: 0 -8px;
   padding: 0 16px 2px;
-}
-.seg {
-  display: inline-flex;
-  padding: 3px;
-  border-radius: 999px;
-  background: var(--bg-3);
-  border: 1px solid var(--line);
-  flex-shrink: 0;
-}
-.seg button {
-  height: 28px;
-  padding: 0 12px;
-  border-radius: 999px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--muted);
-}
-.seg button.on {
-  background: var(--text);
-  color: var(--bg);
 }

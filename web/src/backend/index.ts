@@ -33,6 +33,11 @@ export interface GenreCount {
   count: number
 }
 
+export interface Facets {
+  genres: GenreCount[]
+  years: { year: number; count: number }[]
+}
+
 export interface Backend {
   mode: 'direct' | 'server'
   /** ¿Puede re-empaquetar vídeo (ffmpeg)? */
@@ -46,7 +51,7 @@ export interface Backend {
   series(pid: string, id: number): Promise<SeriesInfo>
   epg(pid: string, id: number): Promise<EpgEntry[]>
   /** Géneros disponibles (con cuántos títulos) */
-  genres(pid: string, kind: Kind, category?: string, lang?: string): Promise<GenreCount[]>
+  genres(pid: string, kind: Kind, category?: string, lang?: string): Promise<Facets>
   /** Carruseles extra de Inicio (top 10, novedades por plataforma) */
   home(pid: string, lang?: string): Promise<HomeRow[]>
   playUrl(pid: string, kind: Kind, id: number, ext: string): string
