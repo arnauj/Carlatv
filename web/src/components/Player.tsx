@@ -1,12 +1,12 @@
 import Hls from 'hls.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, cleanTitle, formatTime, type EpgEntry } from '../api'
+import { api, cleanTitle, formatTime, type EpgEntry, type Item } from '../api'
 import { useApp, type ChannelRef, type PlayRequest } from '../ctx'
 import { store, useStore } from '../store'
 import { Icon } from './Icon'
 import { SeekBar } from './SeekBar'
 import { ChannelRow, channelKey } from './Cards'
-import { langCode, MkvPlayer, mseAvailable } from '../mkv/player'
+import { audioSupported, langCode, MkvPlayer, mseAvailable } from '../mkv/player'
 import {
   defaultSub,
   hlsTracks,
@@ -425,7 +425,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
             })
             const audios: TrackOpt[] = aud.map((t, i) => ({
               id: String(t.number),
-              label: trackLabel(t.name, t.language, i, t.channels),
+              label: trackLabel(t.name, t.language, i, t.channels) + (audioSupported(t.codec) ? '' : ' · no suena aquí'),
               lang: langCode(t.language),
             }))
             const so: TrackOpt[] = subs.map((t, i) => ({
@@ -435,7 +435,10 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
               forced: isForced(t.name),
             }))
             const aLang = audios.find((a) => a.id === String(sel))?.lang ?? ''
-            const sub = subPick.current ?? defaultSub(so, subLang, aLang)
+            // si el audio no está en tu idioma (el tuyo no era compatible), subtítulos en tu idioma
+            const pref = langCode(audioLang || 'es')
+            const fallbackSub = aLang && aLang !== pref ? so.find((s) => s.lang === pref && !s.forced)?.id : undefined
+            const sub = subPick.current ?? fallbackSub ?? defaultSub(so, subLang, aLang)
             subPick.current = sub
             showSub(sub)
             setTracks({ audios, audio: sel === null ? null : String(sel), subs: so, sub })
@@ -458,6 +461,13 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
             }
           },
           onWarning: (m) => !cancelled && setNotice(m),
+          onNoAudio: () => {
+            if (cancelled || req.kind !== 'movie') return
+            api
+              .versions(pid, 'movie', req.id)
+              .then((l) => !cancelled && setVersions(l))
+              .catch(() => {})
+          },
           onRemote: () => {
             if (cancelled) return
             setError(null)
@@ -879,6 +889,9 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     }
   }, [waiting, error, casting, pid, attempt])
 
+  /** otras versiones de la película (cuando esta suena en silencio) */
+  const [versions, setVersions] = useState<Item[]>([])
+
   // ---------- programas anteriores ----------
   const [archList, setArchList] = useState(false)
   const [archiveDays, setArchiveDays] = useState(req.archiveDays ?? channelsArchive(req))
@@ -1184,6 +1197,22 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
             </span>
           )}
           {notice && <span className="player-notice">{notice}</span>}
+          {versions.length > 0 && (
+            <span className="alt-versions">
+              Prueba otra versión:
+              {versions.map((v) => (
+                <button
+                  key={v.id}
+                  className="chip small"
+                  onClick={() =>
+                    onNext({ ...req, id: v.id, ext: v.ext || 'mkv', title: v.name, resume: localPos.current > 5 ? localPos.current : undefined })
+                  }
+                >
+                  {cleanTitle(v.name).tag ?? 'Otra'}
+                </button>
+              ))}
+            </span>
+          )}
           {current && (
             <span>
               Ahora: {current.title}

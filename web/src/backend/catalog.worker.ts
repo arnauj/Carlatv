@@ -4,7 +4,7 @@
 // a las consultas de paginación y búsqueda.
 
 import type { Kind } from '../api'
-import { buildCatalog, filterItems, genreCounts, genresOf, homeRows, ratingCounts, similarItems, yearCounts, search, sortItems, toItem, type Catalog, type CItem } from './core'
+import { buildCatalog, filterItems, genreCounts, genresOf, homeRows, ratingCounts, similarItems, versionsOf, yearCounts, search, sortItems, toItem, type Catalog, type CItem } from './core'
 import { imageUrl } from './images'
 
 const TTL = 6 * 3600 * 1000
@@ -137,6 +137,7 @@ type Msg =
   | { op: 'home'; pid: string; creds: Creds; lang?: string }
   | { op: 'similar'; pid: string; creds: Creds; kind: Kind; id: number; genre: string | null; year: number | null; lang?: string }
   | { op: 'byIds'; pid: string; creds: Creds; kind: Kind; ids: number[] }
+  | { op: 'versions'; pid: string; creds: Creds; kind: Kind; id: number }
 
 async function handle(m: Msg): Promise<unknown> {
   switch (m.op) {
@@ -168,6 +169,10 @@ async function handle(m: Msg): Promise<unknown> {
     case 'similar': {
       const cat = await catalog(m.pid, m.creds, m.kind)
       return similarItems(cat, m.id, genresOf(m.genre), m.year, m.lang).map((i) => toItem(i, m.kind, imageUrl))
+    }
+    case 'versions': {
+      const cat = await catalog(m.pid, m.creds, m.kind)
+      return versionsOf(cat, m.id).map((i) => toItem(i, m.kind, imageUrl))
     }
     case 'byIds': {
       const cat = await catalog(m.pid, m.creds, m.kind)

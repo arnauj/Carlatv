@@ -474,3 +474,17 @@ export function similarItems(cat: Catalog, id: number, genres: string[], year: n
   }
   return scored.sort((a, b) => b.score - a.score).slice(0, 20).map((s) => s.it)
 }
+
+/** "4K-ES-HDR - Spider-Man (2026)" → "spider man" */
+const bareTitle = (name: string) =>
+  normalize(name.replace(/^[A-Z0-9]{1,4}(?:[-|][A-Z0-9]{1,4}){0,3}\s*[-|:]\s+/, '').replace(/\((19|20)\d{2}\).*$/, ''))
+
+/** El mismo título en otras secciones (otra calidad, otro audio…). */
+export function versionsOf(cat: Catalog, id: number): CItem[] {
+  const self = cat.items.find((i) => i.id === id)
+  if (!self) return []
+  const t = bareTitle(self.name)
+  return cat.items
+    .filter((i) => i.id !== id && ((self.tmdb && i.tmdb === self.tmdb) || (bareTitle(i.name) === t && (!self.year || !i.year || i.year === self.year))))
+    .slice(0, 8)
+}

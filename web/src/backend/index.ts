@@ -65,6 +65,8 @@ export interface Backend {
   timeshiftUrl(pid: string, id: number, start: number, minutes: number): string | null
   /** Parecidas: mismos géneros y años cercanos */
   similar(pid: string, kind: Kind, id: number, genre: string | null, year: number | null, lang?: string): Promise<Item[]>
+  /** Otras versiones del mismo título (4K, VOSE, otra sección…) */
+  versions(pid: string, kind: Kind, id: number): Promise<Item[]>
   /** Elementos del catálogo por id (los que sigan existiendo) */
   byIds(pid: string, kind: Kind, ids: number[]): Promise<Item[]>
   /** Géneros disponibles (con cuántos títulos) */
@@ -109,6 +111,7 @@ export const api: Backend = {
   timeshiftUrl: (pid, id, s, m) => cur().timeshiftUrl(pid, id, s, m),
   similar: (pid, k, id, g, y, l) => cur().similar(pid, k, id, g, y, l),
   byIds: (pid, k, ids) => cur().byIds(pid, k, ids),
+  versions: (pid, k, id) => cur().versions(pid, k, id),
   home: (pid, l) => cur().home(pid, l),
   genres: (pid, k, c, l) => cur().genres(pid, k, c, l),
   playUrl: (pid, k, id, e) => cur().playUrl(pid, k, id, e),

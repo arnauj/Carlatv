@@ -60,6 +60,8 @@ export interface MkvPlayerEvents {
   audioTrack?: number | null
   /** idioma de audio preferido ("spa", "eng"…) */
   audioLang?: string | null
+  /** el vídeo suena en silencio: ninguna pista de audio es compatible */
+  onNoAudio?: () => void
   /** pistas disponibles, al abrir el fichero */
   onTracks?: (audio: Track[], subs: Track[], selectedAudio: number | null) => void
   /** un subtítulo (texto ya limpio) */
@@ -67,6 +69,28 @@ export interface MkvPlayerEvents {
 }
 
 /** "spa", "es", "es-ES", "esp"… → "es" */
+/** ¿Puede este navegador reproducir el sonido de esta pista (tal cual, sin recodificar)? */
+export function audioSupported(codec: string): boolean {
+  const mime = codec.startsWith('A_AAC')
+    ? 'mp4a.40.2'
+    : codec === 'A_AC3'
+      ? 'ac-3'
+      : codec === 'A_EAC3'
+        ? 'ec-3'
+        : codec === 'A_MPEG/L3'
+          ? 'mp4a.6B'
+          : null
+  if (!mime) return false
+  try {
+    return !!MSClass?.isTypeSupported(`audio/mp4; codecs="${mime}"`)
+  } catch {
+    return false
+  }
+}
+
+const LANG_NAMES: Record<string, string> = { es: 'español', en: 'inglés', fr: 'francés', it: 'italiano', de: 'alemán', pt: 'portugués', ca: 'catalán', ja: 'japonés' }
+const audioName = (codec: string) => codec.replace(/^A_/, '').replace('TRUEHD', 'TrueHD (Dolby Atmos)').replace(/^DTS.*/, 'DTS')
+
 export function langCode(l: string | null | undefined): string {
   const x = (l ?? '').toLowerCase()
   if (/^(spa|es|esp|cas)/.test(x)) return 'es'
@@ -250,11 +274,23 @@ export class MkvPlayer {
       const audios = this.info.tracks.filter((t) => t.type === 'audio')
       const want = langCode(this.ev.audioLang || 'es')
       const lang = (t: Track) => langCode(t.language) === want
+      const ok = (t: Track) => audioSupported(t.codec)
+      // preferimos una pista que suene: del idioma elegido y, si en ese idioma
+      // no hay ninguna compatible (TrueHD, DTS…), otra que sí lo sea
+      const chosen = audios.find((t) => t.number === this.ev.audioTrack)
       const audio =
-        audios.find((t) => t.number === this.ev.audioTrack) ??
+        chosen ??
+        audios.find((t) => lang(t) && ok(t)) ??
+        audios.find((t) => t.isDefault && ok(t)) ??
+        audios.find(ok) ??
         audios.find(lang) ??
         audios.find((t) => t.isDefault) ??
         audios[0]
+      const wanted = audios.find(lang)
+      if (!chosen && audio && wanted && !lang(audio))
+        this.ev.onWarning?.(
+          `El audio en ${LANG_NAMES[want] ?? want} es ${audioName(wanted.codec)} y este dispositivo no lo reproduce: suena en ${LANG_NAMES[langCode(audio.language)] ?? 'otro idioma'}.`,
+        )
       if (!video) throw new Error('El vídeo no tiene pista de imagen')
       this.lanes = [new Lane(video, 1), ...(audio ? [new Lane(audio, 2)] : [])]
       this.subs = this.info.tracks.filter((t) => t.type === 'subtitle')
@@ -642,7 +678,8 @@ export class MkvPlayer {
         a.gop = []
         held.filter((s) => this.skipTo === null || s.pts >= this.skipTo - 0.5).forEach((s) => this.pushAudio(a, s))
       } else {
-        this.ev.onWarning?.(`El audio (${a.track.codec.replace('A_', '')}) no es compatible con este dispositivo: se reproduce sin sonido. Prueba con VLC.`)
+        this.ev.onWarning?.(`El audio ${audioName(a.track.codec)} no es compatible con este dispositivo: se reproduce sin sonido.`)
+        this.ev.onNoAudio?.()
         this.lanes = [v]
       }
     }

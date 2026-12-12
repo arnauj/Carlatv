@@ -197,6 +197,10 @@ export class DirectBackend implements Backend {
     return this.rpc<Item[]>({ op: 'similar', pid, creds: this.creds(pid), kind, id, genre, year, lang })
   }
 
+  versions(pid: string, kind: Kind, id: number) {
+    return this.rpc<Item[]>({ op: 'versions', pid, creds: this.creds(pid), kind, id })
+  }
+
   byIds(pid: string, kind: Kind, ids: number[]) {
     return this.rpc<Item[]>({ op: 'byIds', pid, creds: this.creds(pid), kind, ids })
   }
