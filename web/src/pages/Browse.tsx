@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, type Category, type Item, type Kind } from '../api'
 import { ChannelCard, ErrorBox, PosterCard, SkeletonGrid, Spinner } from '../components/Cards'
 import { CategorySheet } from '../components/CategorySheet'
-import { activeCount, FilterSheet, SORTS, yearLabel, yearRange } from '../components/FilterSheet'
+import { activeCount, FilterSheet, ratingLabel, SORTS } from '../components/FilterSheet'
 import type { Facets } from '../backend'
 import { GENRES } from '../backend/core'
 import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
 import { go } from '../router'
-import { NO_FILTERS, store, useStore, type Filters } from '../store'
+import { cleanFilters, NO_FILTERS, store, useStore, type Filters } from '../store'
 
 const TITLES: Record<Kind, string> = { live: 'TV en vivo', movie: 'Películas', series: 'Series' }
 const PAGE = 60
@@ -20,7 +20,10 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
   const sortSetting = useStore((s) => (kind === 'movie' ? s.settings.sortMovies : s.settings.sortSeries))
   const sort = kind === 'live' ? '' : sortSetting
   const savedFilters = useStore((s) => s.filters[kind])
-  const filters: Filters = kind === 'live' ? NO_FILTERS : (savedFilters ?? NO_FILTERS)
+  const filters: Filters = useMemo(
+    () => (kind === 'live' || !savedFilters ? NO_FILTERS : cleanFilters(savedFilters)),
+    [kind, savedFilters],
+  )
   const [fsheet, setFsheet] = useState(false)
   const [facets, setFacets] = useState<Facets | null>(null)
 
@@ -77,8 +80,8 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
           offset,
           limit: PAGE,
           genres: filters.genres.length ? filters.genres : undefined,
-          minRating: filters.minRating || undefined,
-          ...yearRange(filters.years),
+          ratings: filters.ratings.length ? filters.ratings : undefined,
+          years: filters.years.length ? filters.years : undefined,
         })
         if (id !== reqId.current) return
         setItems((prev) => (offset === 0 ? page.items : [...prev, ...page.items]))
@@ -105,7 +108,7 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
     api
       .genres(pid, kind, category ?? undefined, category ? undefined : lang || undefined)
       .then((g) => !off && setFacets(g))
-      .catch(() => !off && setFacets({ genres: [], years: [] }))
+      .catch(() => !off && setFacets({ genres: [], ratings: [], years: [] }))
     return () => {
       off = true
     }
@@ -115,11 +118,7 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
   const nf = activeCount(filters)
   const genreLabel = (id: string) => facets?.genres.find((g) => g.id === id)?.label ?? GENRE_LABELS[id] ?? id
   const sortLabel = SORTS.find((s) => s.id === sort)?.label ?? 'Recientes'
-  // los órdenes por año ya no existen (ahora se elige el año exacto)
-  useEffect(() => {
-    if (kind !== 'live' && !SORTS.some((s) => s.id === sort)) setSort('added')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, sort])
+
   useEffect(() => {
     if (!visible || key === loadedKey) return
     setLoadedKey(key)
@@ -190,16 +189,24 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
                 {genreLabel(g)} <Icon name="close" size={12} />
               </button>
             ))}
-            {filters.minRating > 0 && (
-              <button className="chip on small" onClick={() => store.setFilters(kind, { ...filters, minRating: 0 })}>
-                ★ {filters.minRating}+ <Icon name="close" size={12} />
+            {filters.ratings.map((r) => (
+              <button
+                key={r}
+                className="chip on small"
+                onClick={() => store.setFilters(kind, { ...filters, ratings: filters.ratings.filter((x) => x !== r) })}
+              >
+                {ratingLabel(r)} <Icon name="close" size={12} />
               </button>
-            )}
-            {filters.years && (
-              <button className="chip on small" onClick={() => store.setFilters(kind, { ...filters, years: '' })}>
-                {yearLabel(filters.years)} <Icon name="close" size={12} />
+            ))}
+            {filters.years.map((y) => (
+              <button
+                key={y}
+                className="chip on small"
+                onClick={() => store.setFilters(kind, { ...filters, years: filters.years.filter((x) => x !== y) })}
+              >
+                {y} <Icon name="close" size={12} />
               </button>
-            )}
+            ))}
           </div>
         )}
         <div className="search-field">

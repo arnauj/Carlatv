@@ -68,7 +68,7 @@ export class ServerBackend implements Backend {
     return this.fixItems(await this.req<Awaited<ReturnType<Backend['items']>>>(`/p/${pid}/items/${kind}?${p}`))
   }
   async genres(): Promise<Facets> {
-    return { genres: [], years: [] } // el servidor Rust aún no los calcula
+    return { genres: [], ratings: [], years: [] } // el servidor Rust aún no los calcula
   }
 
   async home(): Promise<HomeRow[]> {

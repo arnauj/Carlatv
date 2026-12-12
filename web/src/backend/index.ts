@@ -22,9 +22,8 @@ export interface ItemsQuery {
   limit?: number
   lang?: string
   genres?: string[]
-  minRating?: number
-  yearFrom?: number
-  yearTo?: number
+  ratings?: number[]
+  years?: number[]
 }
 
 export interface GenreCount {
@@ -35,6 +34,7 @@ export interface GenreCount {
 
 export interface Facets {
   genres: GenreCount[]
+  ratings: { band: number; count: number }[]
   years: { year: number; count: number }[]
 }
 

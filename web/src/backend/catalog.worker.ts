@@ -4,7 +4,7 @@
 // a las consultas de paginación y búsqueda.
 
 import type { Kind } from '../api'
-import { buildCatalog, filterItems, genreCounts, homeRows, yearCounts, search, sortItems, toItem, type Catalog } from './core'
+import { buildCatalog, filterItems, genreCounts, homeRows, ratingCounts, yearCounts, search, sortItems, toItem, type Catalog } from './core'
 import { imageUrl } from './images'
 
 const TTL = 6 * 3600 * 1000
@@ -118,9 +118,8 @@ type Msg =
       offset?: number
       limit?: number
       genres?: string[]
-      minRating?: number
-      yearFrom?: number
-      yearTo?: number
+      ratings?: number[]
+      years?: number[]
     }
   | { op: 'genres'; pid: string; creds: Creds; kind: Kind; category?: string; lang?: string }
   | { op: 'search'; pid: string; creds: Creds; q: string; lang?: string; limit?: number }
@@ -147,7 +146,7 @@ async function handle(m: Msg): Promise<unknown> {
     case 'genres': {
       const cat = await catalog(m.pid, m.creds, m.kind)
       const list = filterItems(cat, m.category, m.lang)
-      return { genres: genreCounts(list), years: yearCounts(list) }
+      return { genres: genreCounts(list), ratings: ratingCounts(list), years: yearCounts(list) }
     }
     case 'home': {
       const [mv, sr] = await Promise.all([catalog(m.pid, m.creds, 'movie'), catalog(m.pid, m.creds, 'series')])

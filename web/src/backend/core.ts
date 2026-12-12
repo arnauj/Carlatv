@@ -166,24 +166,38 @@ export function buildCatalog(kind: Kind, rawCats: unknown, rawItems: unknown): C
 export interface Facets {
   /** géneros elegidos (vale cualquiera de ellos) */
   genres?: string[]
-  minRating?: number
-  yearFrom?: number
-  yearTo?: number
+  /** tramos de nota (ver ratingBand), cualquiera de ellos */
+  ratings?: number[]
+  /** años exactos, cualquiera de ellos */
+  years?: number[]
+}
+
+/** 0 = menos de 5; 5…8 = de N a N+1; 9 = 9 o más */
+export function ratingBand(r: number): number {
+  return r < 5 ? 0 : Math.min(9, Math.floor(r))
 }
 
 export function filterItems(cat: Catalog, category?: string | null, lang?: string | null, f: Facets = {}): CItem[] {
   let langIds: Set<string> | null = null
   if (lang && !category) langIds = new Set(cat.categories.filter((c) => matchesLang(c.name, lang)).map((c) => c.id))
   const gs = f.genres?.length ? f.genres : null
+  const rs = f.ratings?.length ? f.ratings : null
+  const ys = f.years?.length ? f.years : null
   return cat.items.filter(
     (i) =>
       (!category || i.cats.includes(category)) &&
       (!langIds || i.cats.some((c) => langIds!.has(c))) &&
       (!gs || i.genres.some((g) => gs.includes(g))) &&
-      (!f.minRating || (i.rating !== null && i.rating >= f.minRating)) &&
-      (!f.yearFrom || (i.year !== null && i.year >= f.yearFrom)) &&
-      (!f.yearTo || (i.year !== null && i.year <= f.yearTo)),
+      (!rs || (i.rating !== null && rs.includes(ratingBand(i.rating)))) &&
+      (!ys || (i.year !== null && ys.includes(i.year))),
   )
+}
+
+/** Títulos en cada tramo de nota. */
+export function ratingCounts(list: CItem[]): { band: number; count: number }[] {
+  const n = new Map<number, number>()
+  for (const it of list) if (it.rating !== null) n.set(ratingBand(it.rating), (n.get(ratingBand(it.rating)) ?? 0) + 1)
+  return [9, 8, 7, 6, 5, 0].filter((b) => n.get(b)).map((band) => ({ band, count: n.get(band)! }))
 }
 
 /** Años presentes (con cuántos títulos), del más reciente al más antiguo. */

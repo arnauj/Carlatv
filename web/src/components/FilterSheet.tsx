@@ -9,24 +9,23 @@ export const SORTS = [
   { id: 'name', label: 'A-Z' },
   { id: 'rating', label: 'Nota ↓' },
   { id: 'rating_asc', label: 'Nota ↑' },
+  { id: 'year', label: 'Año ↓' },
+  { id: 'year_asc', label: 'Año ↑' },
 ]
 
-export const RATINGS = [0, 5, 6, 7, 8]
-
-/** Año exacto ("2023"); los tramos antiguos ("2010-2019") se siguen entendiendo. */
-export function yearRange(y: string): { yearFrom?: number; yearTo?: number } {
-  if (!y) return {}
-  const [a, b] = y.split('-').map(Number)
-  return { yearFrom: a || undefined, yearTo: (y.includes('-') ? b : a) || undefined }
-}
-
-export function yearLabel(y: string) {
-  return y.replace('-', '–')
+export function ratingLabel(b: number) {
+  return b === 0 ? '★ menos de 5' : b === 9 ? '★ 9 o más' : `★ ${b} a ${b + 1}`
 }
 
 export function activeCount(f: Filters) {
-  return f.genres.length + (f.minRating ? 1 : 0) + (f.years ? 1 : 0)
+  return f.genres.length + f.ratings.length + f.years.length
 }
+
+function toggle<T>(list: T[], v: T): T[] {
+  return list.includes(v) ? list.filter((x) => x !== v) : [...list, v]
+}
+
+const hint = (n: number) => (n ? `· ${n} elegido${n > 1 ? 's' : ''}` : '· puedes elegir varios')
 
 export function FilterSheet({
   value,
@@ -37,28 +36,28 @@ export function FilterSheet({
 }: {
   value: Filters
   sort: string
-  /** géneros y años disponibles (null = cargando) */
+  /** géneros, notas y años disponibles (null = cargando) */
   facets: Facets | null
   onApply: (f: Filters, sort: string) => void
   onClose: () => void
 }) {
   const [f, setF] = useState(value)
   const [s, setS] = useState(SORTS.some((o) => o.id === sort) ? sort : 'added')
-  const genres = facets?.genres ?? null
-  const years = facets?.years ?? null
-  // el año elegido, a la vista al abrir
-  const yearsRow = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    yearsRow.current?.querySelector('.chip.on')?.scrollIntoView({ inline: 'center', block: 'nearest' })
-  }, [years])
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     addEventListener('keydown', k)
     return () => removeEventListener('keydown', k)
   }, [onClose])
 
-  const toggleGenre = (id: string) =>
-    setF((x) => ({ ...x, genres: x.genres.includes(id) ? x.genres.filter((g) => g !== id) : [...x.genres, id] }))
+  // el primer año elegido, a la vista al abrir
+  const yearsRow = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    yearsRow.current?.querySelector('.chip.on')?.scrollIntoView({ inline: 'center', block: 'nearest' })
+  }, [facets])
+
+  const loading = facets === null && <span className="muted small">Cargando…</span>
+  // años elegidos que ya no están en la lista (siguen visibles para poder quitarlos)
+  const extraYears = f.years.filter((y) => !facets?.years.some((x) => x.year === y))
 
   return createPortal(
     <div className="sheet-backdrop" onClick={onClose}>
@@ -80,43 +79,53 @@ export function FilterSheet({
           </div>
 
           <h4>
-            Géneros <span className="muted small">{f.genres.length ? `· ${f.genres.length} elegidos` : '· puedes elegir varios'}</span>
+            Géneros <span className="muted small">{hint(f.genres.length)}</span>
           </h4>
           <div className="chips wrap">
-            {genres === null && <span className="muted small">Cargando…</span>}
-            {genres?.length === 0 && <span className="muted small">Esta lista no indica géneros.</span>}
-            {genres?.map((g) => (
-              <button key={g.id} className={`chip ${f.genres.includes(g.id) ? 'on' : ''}`} onClick={() => toggleGenre(g.id)}>
+            {loading}
+            {facets?.genres.length === 0 && <span className="muted small">Esta lista no indica géneros.</span>}
+            {facets?.genres.map((g) => (
+              <button
+                key={g.id}
+                className={`chip ${f.genres.includes(g.id) ? 'on' : ''}`}
+                onClick={() => setF({ ...f, genres: toggle(f.genres, g.id) })}
+              >
                 {g.label} <span className="chip-count">{g.count.toLocaleString('es')}</span>
               </button>
             ))}
           </div>
 
-          <h4>Nota mínima</h4>
+          <h4>
+            Nota <span className="muted small">{hint(f.ratings.length)}</span>
+          </h4>
           <div className="chips wrap">
-            {RATINGS.map((r) => (
-              <button key={r} className={`chip ${f.minRating === r ? 'on' : ''}`} onClick={() => setF({ ...f, minRating: r })}>
-                {r ? `★ ${r}+` : 'Cualquiera'}
+            {loading}
+            {facets?.ratings.map((r) => (
+              <button
+                key={r.band}
+                className={`chip ${f.ratings.includes(r.band) ? 'on' : ''}`}
+                onClick={() => setF({ ...f, ratings: toggle(f.ratings, r.band) })}
+              >
+                {ratingLabel(r.band)} <span className="chip-count">{r.count.toLocaleString('es')}</span>
               </button>
             ))}
           </div>
 
           <h4>
-            Año <span className="muted small">· desliza para ver más</span>
+            Año <span className="muted small">{hint(f.years.length)} · desliza para ver más</span>
           </h4>
           <div className="chips years-row" ref={yearsRow}>
-            <button className={`chip ${!f.years ? 'on' : ''}`} onClick={() => setF({ ...f, years: '' })}>
-              Todos
-            </button>
-            {years === null && <span className="muted small">Cargando…</span>}
-            {f.years && !years?.some((y) => String(y.year) === f.years) && (
-              <button className="chip on">{yearLabel(f.years)}</button>
-            )}
-            {years?.map((y) => (
+            {loading}
+            {extraYears.map((y) => (
+              <button key={y} className="chip on" onClick={() => setF({ ...f, years: toggle(f.years, y) })}>
+                {y}
+              </button>
+            ))}
+            {facets?.years.map((y) => (
               <button
                 key={y.year}
-                className={`chip ${f.years === String(y.year) ? 'on' : ''}`}
-                onClick={() => setF({ ...f, years: String(y.year) })}
+                className={`chip ${f.years.includes(y.year) ? 'on' : ''}`}
+                onClick={() => setF({ ...f, years: toggle(f.years, y.year) })}
               >
                 {y.year} <span className="chip-count">{y.count.toLocaleString('es')}</span>
               </button>
@@ -124,7 +133,13 @@ export function FilterSheet({
           </div>
         </div>
         <div className="filter-actions">
-          <button className="btn" onClick={() => { setF(NO_FILTERS); setS('added') }}>
+          <button
+            className="btn"
+            onClick={() => {
+              setF(NO_FILTERS)
+              setS('added')
+            }}
+          >
             Limpiar
           </button>
           <button className="btn primary" onClick={() => onApply(f, s)}>

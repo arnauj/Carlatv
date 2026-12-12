@@ -82,13 +82,25 @@ interface State {
   settings: Settings
 }
 
+/** Todo admite varios valores (vale cualquiera de ellos). */
 export interface Filters {
   genres: string[]
-  minRating: number
-  /** década o tramo de años: "" | "2020" (desde) | "2010-2019"… */
-  years: string
+  /** tramos de nota: 0 = menos de 5, 5 = de 5 a 6, … 9 = 9 o más */
+  ratings: number[]
+  years: number[]
 }
-export const NO_FILTERS: Filters = { genres: [], minRating: 0, years: '' }
+export const NO_FILTERS: Filters = { genres: [], ratings: [], years: [] }
+
+/** Filtros guardados por versiones anteriores (nota mínima, año único). */
+export function cleanFilters(f: unknown): Filters {
+  const o = (f ?? {}) as Record<string, unknown>
+  const arr = (v: unknown) => (Array.isArray(v) ? v : [])
+  return {
+    genres: arr(o.genres).filter((x): x is string => typeof x === 'string'),
+    ratings: arr(o.ratings).filter((x): x is number => typeof x === 'number'),
+    years: arr(o.years).filter((x): x is number => typeof x === 'number'),
+  }
+}
 
 const KEY = 'carlatv:v1'
 
