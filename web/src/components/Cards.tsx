@@ -210,6 +210,18 @@ export function channelHue(name: string) {
   return HUES[h % HUES.length]
 }
 
+/** Clave para encontrar otras versiones del mismo canal ("M+: LA 1 RAW" ≈ "ES - LA 1 HD"). */
+export function channelKey(name: string) {
+  return name
+    .toLowerCase()
+    .replace(/^[a-z]{2,3}(-[a-z]{2})?\s*[-|:]\s*/, '')
+    .replace(/^(m\+|movistar\+?)\s*:?\s*/, '')
+    .replace(/\(.*?\)|\[.*?\]/g, ' ')
+    .replace(/\b(raw|uhd|fhd|hd|sd|4k|hevc|h265|h264|1080p?|720p?|backup|bk|alt|multi|50fps)\b/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+}
+
 const hhmm = (t: number | null) =>
   t ? new Date(t * 1000).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }) : ''
 

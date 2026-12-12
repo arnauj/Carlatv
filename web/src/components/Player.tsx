@@ -5,7 +5,7 @@ import { useApp, type PlayRequest } from '../ctx'
 import { store, useStore } from '../store'
 import { Icon } from './Icon'
 import { SeekBar } from './SeekBar'
-import { ChannelRow } from './Cards'
+import { ChannelRow, channelKey } from './Cards'
 import { langCode, MkvPlayer, mseAvailable } from '../mkv/player'
 import {
   defaultSub,
@@ -79,6 +79,9 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const [playing, setPlaying] = useState(false)
   const [waiting, setWaiting] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  /** se oye pero no hay imagen: el iPhone no sabe decodificar el vídeo de esta señal */
+  const [noVideo, setNoVideo] = useState(false)
+  const [alts, setAlts] = useState<{ id: number; name: string; icon: string | null }[]>([])
   const [time, setTime] = useState(0)
   const [duration, setDuration] = useState(req.duration ?? 0)
   const [controls, setControls] = useState(true)
@@ -735,17 +738,59 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     zap(channels[i])
   }
 
+  // ---------- sonido sin imagen ----------
+  useEffect(() => {
+    setNoVideo(false)
+    setAlts([])
+    const v = video.current
+    if (!v || casting) return
+    let t = 0
+    const check = () => {
+      window.clearTimeout(t)
+      t = window.setTimeout(() => {
+        // reproduciendo y con datos, pero sin ninguna dimensión de vídeo
+        if (!v.paused && v.readyState >= 2 && v.currentTime > 2 && v.videoWidth === 0) setNoVideo(true)
+      }, 5000)
+    }
+    v.addEventListener('playing', check)
+    return () => {
+      v.removeEventListener('playing', check)
+      window.clearTimeout(t)
+    }
+  }, [req.id, attempt, mode, casting])
+  useEffect(() => {
+    if (!noVideo || !live) return
+    const key = channelKey(req.title)
+    if (!key) return
+    let off = false
+    api
+      .search(pid, key, undefined, 200)
+      .then((r) => {
+        if (off) return
+        const list = r.live.items.filter((c) => c.id !== req.id && channelKey(c.name) === key).slice(0, 8)
+        setAlts(list.map((c) => ({ id: c.id, name: c.name, icon: c.icon })))
+      })
+      .catch(() => {})
+    return () => {
+      off = true
+    }
+  }, [noVideo, live, pid, req.id, req.title])
+
   // ---------- toques sobre el vídeo ----------
   const surfaceTap = (e: React.MouseEvent) => {
     const el = e.target as HTMLElement
-    if (!(el === e.currentTarget || el.tagName === 'VIDEO')) return
+    // cualquier sitio que no sea un botón, un enlace o un panel cuenta como «fuera»
+    if (el.closest('button, a, input, select, label, [role="dialog"], [role="slider"], .seekbar, .player-novideo, .player-error, .next-card')) return
     if (swiped.current) {
       swiped.current = false
       return
     }
+    // un toque fuera de los botones muestra u oculta los controles (como en otros reproductores)
     const single = () => {
-      if (controls) toggle()
-      else poke()
+      if (controls) {
+        window.clearTimeout(hideTimer.current)
+        setControls(false)
+      } else poke()
     }
     const r = wrap.current!.getBoundingClientRect()
     const x = (e.clientX - r.left) / r.width
@@ -910,6 +955,35 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           <Icon name="heart" fill={isFav} />
         </button>
       </div>
+
+      {noVideo && !error && (
+        <div className="player-novideo" onClick={(e) => e.stopPropagation()}>
+          <p>
+            <strong>Solo llega el sonido.</strong>{' '}
+            {live
+              ? 'Este canal envía la imagen en un formato que este dispositivo no puede mostrar (las señales «RAW» suelen ser así).'
+              : 'Este vídeo usa un formato de imagen que este dispositivo no puede mostrar.'}{' '}
+            {alts.length ? 'Prueba otra versión del canal:' : 'Ábrelo en VLC o prueba otra versión del canal.'}
+          </p>
+          {alts.length > 0 && (
+            <div className="chips">
+              {alts.map((c) => (
+                <button key={c.id} className="chip" onClick={() => zap(c)}>
+                  {c.name}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="row-buttons">
+            <a className="btn small" href={externalUrl}>
+              <Icon name="external" size={16} /> Abrir en VLC
+            </a>
+            <button className="btn small" onClick={() => setNoVideo(false)}>
+              Cerrar
+            </button>
+          </div>
+        </div>
+      )}
 
       {error ? (
         <div className="player-error">
