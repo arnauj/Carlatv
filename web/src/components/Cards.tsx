@@ -219,7 +219,7 @@ export function channelKey(name: string) {
     .replace(/^[a-z]{2,3}(-[a-z]{2})?\s*[-|:]\s*/, '')
     .replace(/^(m\+|movistar\+?)\s*:?\s*/, '')
     .replace(/\(.*?\)|\[.*?\]/g, ' ')
-    .replace(/\b(raw|uhd|fhd|hd|sd|4k|hevc|h265|h264|1080p?|720p?|backup|bk|alt|multi|50fps)\b/g, ' ')
+    .replace(/\b(raw|uhd|fhd|hd|sd|4k|hevc|h265|h264|\d{3,4}p|backup|bk|alt|multi|50fps)\b/g, ' ')
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
 }

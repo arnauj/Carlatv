@@ -739,23 +739,40 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   }
 
   // ---------- sonido sin imagen ----------
+  // En el iPhone, con una imagen que no sabe decodificar (p. ej. 1080i) el
+  // vídeo puede anunciar su tamaño aunque no pinte nada: contamos fotogramas.
   useEffect(() => {
     setNoVideo(false)
     setAlts([])
     const v = video.current
     if (!v || casting) return
-    let t = 0
-    const check = () => {
-      window.clearTimeout(t)
-      t = window.setTimeout(() => {
-        // reproduciendo y con datos, pero sin ninguna dimensión de vídeo
-        if (!v.paused && v.readyState >= 2 && v.currentTime > 2 && v.videoWidth === 0) setNoVideo(true)
-      }, 5000)
+    const vv = v as HTMLVideoElement & { webkitDecodedFrameCount?: number }
+    const rvfc = typeof (v as { requestVideoFrameCallback?: unknown }).requestVideoFrameCallback === 'function'
+    let frames = 0
+    let handle = 0
+    const onFrame = () => {
+      frames++
+      if (frames < 30) handle = vv.requestVideoFrameCallback(onFrame)
     }
-    v.addEventListener('playing', check)
+    if (rvfc) handle = vv.requestVideoFrameCallback(onFrame)
+    const decoded = () => {
+      if (rvfc) return frames
+      if (typeof vv.webkitDecodedFrameCount === 'number') return vv.webkitDecodedFrameCount
+      const q = v.getVideoPlaybackQuality?.()
+      return q ? q.totalVideoFrames : 1
+    }
+    let startAt: number | null = null
+    const tick = window.setInterval(() => {
+      if (v.paused || v.readyState < 2) return
+      if (startAt === null) startAt = v.currentTime
+      // lleva al menos 4 s sonando
+      if (v.currentTime - startAt < 4) return
+      if (v.videoWidth === 0 || decoded() === 0) setNoVideo(true)
+      window.clearInterval(tick)
+    }, 1000)
     return () => {
-      v.removeEventListener('playing', check)
-      window.clearTimeout(t)
+      window.clearInterval(tick)
+      if (handle && rvfc) vv.cancelVideoFrameCallback(handle)
     }
   }, [req.id, attempt, mode, casting])
   const raw = live && /\braw\b/i.test(req.title.normalize('NFKC'))
