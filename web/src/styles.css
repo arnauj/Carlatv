@@ -463,7 +463,8 @@ h2 {
   grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
 }
 .grid.channels {
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  grid-template-columns: 1fr;
+  gap: 10px;
 }
 @media (min-width: 600px) {
   .grid.posters {
@@ -471,7 +472,7 @@ h2 {
     gap: 22px 16px;
   }
   .grid.channels {
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
   }
 }
 
@@ -2134,4 +2135,125 @@ h2 {
     bottom: auto;
     height: 100lvh;
   }
+}
+
+/* ---------- canales en horizontal, por colores ---------- */
+.channel-strip {
+  --h: 212;
+  display: flex;
+  height: 68px;
+  border-radius: 16px;
+  overflow: hidden;
+  text-align: left;
+  min-width: 0;
+  background: hsl(var(--h) 30% 15%);
+  border: 1px solid hsl(var(--h) 35% 22%);
+  transition: transform 0.15s;
+  container-type: inline-size;
+}
+.channel-strip:active {
+  transform: scale(0.985);
+}
+.channel-strip.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(229, 72, 77, 0.35);
+}
+.cs-logo {
+  flex: 0 0 92px;
+  display: grid;
+  place-items: center;
+  padding: 8px 10px;
+  background: hsl(var(--h) 38% 30%);
+  border-radius: 0 16px 16px 0;
+  position: relative;
+  z-index: 1;
+}
+.cs-logo .thumb,
+.cs-logo img {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+}
+.cs-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+  margin-left: -16px; /* el fondo pasa por debajo de la esquina del logo */
+}
+.cs-now,
+.cs-next {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 12px 0 28px;
+}
+.cs-now {
+  flex: 1 1 auto;
+}
+.cs-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: hsl(var(--h) 34% 22%);
+  pointer-events: none;
+}
+.cs-meta,
+.cs-title {
+  position: relative;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cs-meta {
+  display: flex;
+  gap: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: hsl(var(--h) 25% 72%);
+}
+.cs-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cs-time {
+  flex-shrink: 0;
+  font-weight: 500;
+  opacity: 0.8;
+}
+.cs-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: #fff;
+}
+.cs-next {
+  flex: 0 0 27%;
+  padding-left: 12px;
+  border-radius: 12px;
+  margin: 4px 4px 4px 0;
+  background: hsl(var(--h) 26% 19%);
+}
+.cs-next .cs-title {
+  font-weight: 500;
+  color: hsl(var(--h) 15% 85%);
+}
+/* el siguiente programa solo si hay sitio */
+@container (max-width: 300px) {
+  .cs-next {
+    display: none;
+  }
+}
+.skel-channel .skel-box {
+  aspect-ratio: auto;
+  height: 68px;
+  border-radius: 16px;
+}
+.cs-logo .thumb-fallback {
+  background: transparent;
+  font-size: 18px;
 }

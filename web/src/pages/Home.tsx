@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, cleanTitle, type Item } from '../api'
 import type { HomeRow } from '../backend'
-import { ActionSheet, ChannelCard, PosterCard, RankCard, Row, SkeletonRow } from '../components/Cards'
+import { ActionSheet, ChannelTile, PosterCard, RankCard, Row, SkeletonRow } from '../components/Cards'
 import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
 import { go } from '../router'
@@ -155,7 +155,7 @@ export function Home({ visible }: { visible: boolean }) {
         <Row title="Canales favoritos">
           {favLive.map((f) => (
             <div className="row-channel" key={f.id}>
-              <ChannelCard item={asItem(f)} onClick={() => openSaved(f)} />
+              <ChannelTile item={asItem(f)} onClick={() => openSaved(f)} />
             </div>
           ))}
         </Row>

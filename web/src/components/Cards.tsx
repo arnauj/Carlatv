@@ -120,7 +120,7 @@ export function SkeletonGrid({ kind, count = 12 }: { kind: 'poster' | 'channel';
       {Array.from({ length: count }, (_, i) => (
         <div key={i} className={`skel-${kind}`}>
           <div className="skel-box" />
-          <div className="skel-line" />
+          {kind === 'poster' && <div className="skel-line" />}
         </div>
       ))}
     </div>
@@ -196,7 +196,66 @@ export function RankCard({ item, rank, onClick }: { item: Item; rank: number; on
   )
 }
 
+const HUES = [212, 152, 262, 28, 340, 188, 96, 300, 48, 4]
+
+/** Color estable por canal: las variantes (HD, FHD, 4K, 1, 2…) comparten color. */
+export function channelHue(name: string) {
+  const base = name
+    .toLowerCase()
+    .replace(/^[a-z]{2,3}(-[a-z]{2})?\s*[-|:]\s*/, '') // prefijo de idioma "ES - "
+    .replace(/\b(uhd|fhd|hd|sd|4k|hevc|h265|1080p?|720p?|backup|bk|alt)\b/g, '')
+    .replace(/[^a-z]+/g, '')
+  let h = 0
+  for (let i = 0; i < base.length; i++) h = (h * 31 + base.charCodeAt(i)) >>> 0
+  return HUES[h % HUES.length]
+}
+
+const hhmm = (t: number | null) =>
+  t ? new Date(t * 1000).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }) : ''
+
+/**
+ * Canal en horizontal y con su color: logo, nombre, programa actual (con el
+ * avance del programa de fondo) y, si cabe, el siguiente.
+ */
 export function ChannelCard({ item, onClick, active, guide = true }: { item: Item; onClick: () => void; active?: boolean; guide?: boolean }) {
+  const ctx = useContext(Ctx)
+  const { ref, now, next } = useNowNext(ctx?.pid ?? '', item.id, guide && !!ctx)
+  const pct = now?.start && now.end ? Math.min(100, Math.max(0, ((Date.now() / 1000 - now.start) / (now.end - now.start)) * 100)) : 0
+  return (
+    <button
+      ref={ref}
+      className={`channel-strip ${active ? 'active' : ''}`}
+      onClick={onClick}
+      title={item.name}
+      style={{ ['--h' as string]: channelHue(item.name) }}
+    >
+      <span className="cs-logo">
+        <Thumb src={item.icon} alt={item.name} contain />
+      </span>
+      <span className="cs-body">
+        <span className="cs-now">
+          <span className="cs-fill" style={{ width: `${pct}%` }} />
+          <span className="cs-meta">
+            <span className="cs-name">{item.name.replace(/^[A-Za-z]{2,3}(-[A-Za-z]{2})?\s*[-|:]\s*/, '')}</span>
+            {now?.start && <span className="cs-time">{hhmm(now.start)}</span>}
+          </span>
+          <span className="cs-title">{now?.title ?? (guide ? '\u00a0' : '')}</span>
+        </span>
+        {next?.title && (
+          <span className="cs-next">
+            <span className="cs-meta">
+              <span className="cs-time">{hhmm(next.start)}</span>
+            </span>
+            <span className="cs-title">{next.title}</span>
+          </span>
+        )}
+      </span>
+    </button>
+  )
+}
+
+/** Tarjeta pequeña de canal (carrusel de favoritos de Inicio). */
+export function ChannelTile({ item, onClick, active, guide = true }: { item: Item; onClick: () => void; active?: boolean; guide?: boolean }) {
   const ctx = useContext(Ctx)
   const { ref, now } = useNowNext(ctx?.pid ?? '', item.id, guide && !!ctx)
   const pct = now?.start && now.end ? Math.min(100, Math.max(0, ((Date.now() / 1000 - now.start) / (now.end - now.start)) * 100)) : null
