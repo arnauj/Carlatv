@@ -148,6 +148,19 @@ final class Net
     /** Pide a la dirección del proveedor y apunta adónde redirige (dirección firmada). */
     public function resolve(): void
     {
+        // la cuenta solo admite una conexión: si el iPhone aún está descargando
+        // (justo al pasar a AirPlay), el proveedor nos rechaza un momento
+        $waits = [2, 3, 4, 5, 6, 7, 8];
+        for ($i = 0; ; $i++) {
+            $code = $this->tryResolve();
+            if ($code === 200 || $code === 206) return;
+            if ($i >= count($waits) || in_array($code, [401, 404], true)) fail(502, "El proveedor respondió $code");
+            sleep($waits[$i]);
+        }
+    }
+
+    private function tryResolve(): int
+    {
         $ch = curl_init($this->src);
         curl_setopt_array($ch, [
             CURLOPT_FOLLOWLOCATION => true,
@@ -164,9 +177,11 @@ final class Net
         $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         $url = (string) curl_getinfo($ch, CURLINFO_EFFECTIVE_URL);
         curl_close($ch);
-        if ($code !== 206 && $code !== 200) fail(502, "El proveedor respondió $code");
-        $this->final = $url;
-        $this->resolvedAt = time();
+        if ($code === 206 || $code === 200) {
+            $this->final = $url;
+            $this->resolvedAt = time();
+        }
+        return $code;
     }
 
     /** Bytes [start, start+len) del vídeo. Devuelve [datos, tamaño total|null]. */

@@ -173,6 +173,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       v.removeEventListener('webkitcurrentplaybacktargetiswirelesschanged', wireless)
     }
   }, [airplaySupported])
+  const mkvRef = useRef<MkvPlayer | null>(null)
   const airplay = () => {
     if (mode === 'mse' && !airplayRef.current) {
       setNotice(
@@ -180,6 +181,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       )
       return
     }
+    // la cuenta solo admite una conexión: la soltamos ya para que la tele pueda usarla
+    if (mode === 'mse') mkvRef.current?.holdForAirplay()
     const v = video.current as (HTMLVideoElement & { webkitShowPlaybackTargetPicker?: () => void }) | null
     v?.webkitShowPlaybackTargetPicker?.()
   }
@@ -410,7 +413,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
             showSub(id)
           },
         }
-        mkv = new MkvPlayer(v, src, {
+        mkv = mkvRef.current = new MkvPlayer(v, src, {
           durationHint: req.duration,
           airplayUrl,
           audioTrack: audioPick,
@@ -518,6 +521,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       cancelled = true
       unwatch()
       mkv?.destroy()
+      mkvRef.current = null
       hls.current?.destroy()
       hls.current = null
       v.removeAttribute('src')
