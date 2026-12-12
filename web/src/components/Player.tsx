@@ -227,6 +227,11 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const recover = (why: string, counted = true) => recoverRef.current(why, counted)
   /** en directo aguantamos cortes de hasta ~1,5 min; en vídeos, menos intentos */
   const maxRecoveries = live ? 6 : 3
+  /** cuándo se abrió este canal (para los reintentos al cambiar de canal) */
+  const zapStart = useRef(Date.now())
+  useEffect(() => {
+    zapStart.current = Date.now()
+  }, [req.id])
   const backoff = (n: number) => [2000, 4000, 8000, 15000, 30000, 30000][n] ?? 30000
 
   // ---------- carga de la fuente ----------
@@ -355,6 +360,15 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     const fail = async (msg: string) => {
       if (cancelled) return
       // en directo, un corte suele ser pasajero: reintentamos solos antes de mostrar el error
+      // al cambiar de canal el proveedor tarda en soltar el anterior (1 conexión):
+      // mientras no haya arrancado, reintentamos cada 3 s en silencio hasta ~90 s
+      const since = Date.now() - zapStart.current
+      if (live && !progress.current.played && since < 90000) {
+        setNotice(`Conectando con el canal… el proveedor está cerrando el anterior (${Math.round(since / 1000)} s)`)
+        setWaiting(true)
+        window.setTimeout(() => !cancelled && recover('zap', false), 3000)
+        return
+      }
       if (live && recoveries.current < maxRecoveries) {
         setNotice(`Reconectando… (${recoveries.current + 1}/${maxRecoveries})`)
         setWaiting(true)
@@ -577,7 +591,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       }
       recoveries.current++
     }
-    setNotice(why === 'resume' ? null : `Reconectando… (${recoveries.current}/${maxRecoveries})`)
+    if (why !== 'zap') setNotice(why === 'resume' ? null : `Reconectando… (${recoveries.current}/${maxRecoveries})`)
     if (!live) setStartAt(localPos.current)
     setAttempt((a) => a + 1)
   }
@@ -596,7 +610,10 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       // pausado: no cuenta
       if (v.paused) return (p.at = Date.now())
       if (v.currentTime !== p.t) {
-        if (p.t >= 0 && v.currentTime > p.t) p.played = true
+        if (p.t >= 0 && v.currentTime > p.t) {
+          if (!p.played) setNotice((n) => (n?.startsWith('Conectando con el canal') ? null : n))
+          p.played = true
+        }
         p.t = v.currentTime
         p.at = Date.now()
         // reproduciendo bien un rato: se reinicia el contador de reconexiones
@@ -911,6 +928,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         .account(pid)
         .then((a) => {
           if (off || !a.max_connections || a.active_cons === null || a.active_cons < a.max_connections) return
+          if (live && Date.now() - zapStart.current < 90000)
+            return setBusyMsg('El proveedor todavía cuenta el canal anterior como abierto (solo permite 1 conexión). Se reintenta solo en cuanto lo libere.')
           setBusyMsg(
             `Tu cuenta tiene ${a.active_cons} de ${a.max_connections} ${a.max_connections === 1 ? 'conexión' : 'conexiones'} en uso. Si estás viendo algo en otro dispositivo, ciérralo allí; si no, espera un minuto: el proveedor tarda en liberar la anterior.`,
           )
