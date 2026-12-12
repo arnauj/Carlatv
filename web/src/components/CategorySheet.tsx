@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { Category } from '../api'
 import { Icon } from './Icon'
 
@@ -51,8 +52,30 @@ export function CategorySheet({
     return categories.filter((c) => (!onlyLang || matchesLang(c.name, lang)) && (!nq || norm(c.name).includes(nq)))
   }, [categories, q, onlyLang, lang])
 
-  return (
-    <div className="sheet-backdrop" onClick={onClose}>
+  // con el teclado abierto, el iPhone reduce la zona visible: ajustamos la hoja
+  // a ese hueco para que la lista no quede tapada
+  const backdrop = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const vv = window.visualViewport
+    const el = backdrop.current
+    if (!vv || !el) return
+    const fit = () => {
+      el.style.top = `${vv.offsetTop}px`
+      el.style.height = `${vv.height}px`
+      el.style.bottom = 'auto'
+    }
+    fit()
+    vv.addEventListener('resize', fit)
+    vv.addEventListener('scroll', fit)
+    return () => {
+      vv.removeEventListener('resize', fit)
+      vv.removeEventListener('scroll', fit)
+    }
+  }, [])
+
+  // fuera de la página: por encima de la barra de navegación
+  return createPortal(
+    <div className="sheet-backdrop" ref={backdrop} onClick={onClose}>
       <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Categorías">
         <div className="sheet-head">
           <h3>Categorías</h3>
@@ -87,6 +110,7 @@ export function CategorySheet({
           {list.length === 0 && <p className="muted center pad">Sin resultados</p>}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

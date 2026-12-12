@@ -882,7 +882,8 @@ h2 {
 .sheet {
   width: 100%;
   max-width: 560px;
-  max-height: 85dvh;
+  max-height: 85%;
+  min-height: min(320px, 85%);
   display: flex;
   flex-direction: column;
   background: var(--bg-2);
@@ -925,7 +926,10 @@ h2 {
   min-width: 0;
 }
 .sheet-list {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   margin: 0 -8px;
 }
 .sheet-item {
