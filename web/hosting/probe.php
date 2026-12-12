@@ -45,6 +45,8 @@ function sps($ts) {
   return '';
 }
 $base = $_GET['b']; $u = $_GET['u']; $p = $_GET['p'];
+$raw = isset($_GET['raw']);
+if ($raw) header('Content-Type: application/octet-stream');
 foreach (explode(',', $_GET['ids']) as $id) {
   echo "== canal $id\n";
   [$m3u, $code, $eff] = get("$base/live/$u/$p/$id.m3u8");
@@ -59,7 +61,8 @@ foreach (explode(',', $_GET['ids']) as $id) {
     [$sub, , $eff2] = get($abs);
     foreach (explode("\n", $sub) as $l) { $l = trim($l); if ($l && $l[0] !== '#') { $abs = preg_match('#^https?://#', $l) ? $l : preg_replace('#[^/]*$#', '', $eff2) . $l; break; } }
   }
-  [$ts, $c2, , $ct] = get($abs, 400000);
+  [$ts, $c2, , $ct] = get($abs, 1500000);
+  if ($raw) { echo $ts; exit; }
   echo "  trozo http=$c2 bytes=", strlen((string)$ts), " tipo=$ct\n";
   echo "  pistas: ", implode(' | ', pmt((string)$ts, $T)), "\n";
   $s = sps((string)$ts); if ($s) echo "  H.264 $s\n";
