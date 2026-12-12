@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Category } from '../api'
 import { Icon } from './Icon'
+import { useFitViewport } from './useFitViewport'
 
 const norm = (s: string) =>
   s
@@ -55,23 +56,7 @@ export function CategorySheet({
   // con el teclado abierto, el iPhone reduce la zona visible: ajustamos la hoja
   // a ese hueco para que la lista no quede tapada
   const backdrop = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const vv = window.visualViewport
-    const el = backdrop.current
-    if (!vv || !el) return
-    const fit = () => {
-      el.style.top = `${vv.offsetTop}px`
-      el.style.height = `${vv.height}px`
-      el.style.bottom = 'auto'
-    }
-    fit()
-    vv.addEventListener('resize', fit)
-    vv.addEventListener('scroll', fit)
-    return () => {
-      vv.removeEventListener('resize', fit)
-      vv.removeEventListener('scroll', fit)
-    }
-  }, [])
+  useFitViewport(backdrop)
 
   // fuera de la página: por encima de la barra de navegación
   return createPortal(

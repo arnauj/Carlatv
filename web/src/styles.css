@@ -2115,6 +2115,9 @@ h2 {
 }
 
 
+.filter-body {
+  overflow-x: hidden; /* que la hoja no se desplace de lado */
+}
 .filter-body .years-row {
   flex-wrap: nowrap;
   overflow-x: auto;
@@ -2128,13 +2131,6 @@ h2 {
 
 .filter-note {
   margin-top: 6px;
-}
-/* en la app instalada del iPhone, inset:0 no siempre llega al borde inferior */
-@media (display-mode: standalone) {
-  .sheet-backdrop {
-    bottom: auto;
-    height: 100lvh;
-  }
 }
 
 /* ---------- canales en horizontal, por colores ---------- */
@@ -2286,4 +2282,7 @@ h2 {
   flex-wrap: wrap;
   justify-content: center;
   margin-bottom: 10px;
+}
+.filter-body .years-row {
+  position: relative;
 }

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type { Facets } from '../backend'
 import { NO_FILTERS, type Filters } from '../store'
 import { Icon } from './Icon'
+import { useFitViewport } from './useFitViewport'
 
 export const SORTS = [
   { id: 'added', label: 'Recientes' },
@@ -53,10 +54,15 @@ export function FilterSheet({
     return () => removeEventListener('keydown', k)
   }, [onClose])
 
-  // el primer año elegido, a la vista al abrir
+  const backdrop = useRef<HTMLDivElement>(null)
+  useFitViewport(backdrop)
+
+  // el primer año elegido, a la vista al abrir (sin scrollIntoView, que movía toda la hoja)
   const yearsRow = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    yearsRow.current?.querySelector('.chip.on')?.scrollIntoView({ inline: 'center', block: 'nearest' })
+    const row = yearsRow.current
+    const on = row?.querySelector<HTMLElement>('.chip.on')
+    if (row && on) row.scrollLeft = on.offsetLeft - row.clientWidth / 2 + on.offsetWidth / 2
   }, [facets])
 
   const loading = facets === null && <span className="muted small">Cargando…</span>
@@ -64,7 +70,7 @@ export function FilterSheet({
   const extraYears = f.years.filter((y) => !facets?.years.some((x) => x.year === y))
 
   return createPortal(
-    <div className="sheet-backdrop" onClick={onClose}>
+    <div className="sheet-backdrop" ref={backdrop} onClick={onClose}>
       <div className="sheet filter-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Filtros">
         <div className="sheet-head">
           <h3>Filtrar y ordenar</h3>
