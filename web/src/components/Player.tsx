@@ -5,7 +5,20 @@ import { useApp, type PlayRequest } from '../ctx'
 import { store, useStore } from '../store'
 import { Icon } from './Icon'
 import { SeekBar } from './SeekBar'
-import { MkvPlayer, mseAvailable } from '../mkv/player'
+import { langCode, MkvPlayer, mseAvailable } from '../mkv/player'
+import {
+  defaultSub,
+  hlsTracks,
+  isForced,
+  nativeSetAudio,
+  nativeSetSub,
+  nativeTracks,
+  NO_TRACKS,
+  trackLabel,
+  watchNative,
+  type TrackOpt,
+  type TrackState,
+} from './tracks'
 import { hlsKnown, hlsUrlFor, probeHls } from '../hlsBridge'
 import { castLoad, castSeek, castStop, castToggle, initCast, onCast, requestCast, type CastState } from '../cast'
 
@@ -31,6 +44,9 @@ function directPlayable(ext: string) {
 export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: () => void; onNext: (r: PlayRequest) => void }) {
   const { pid, playlist, ffmpeg } = useApp()
   const forceCompat = useStore((s) => s.settings.forceCompat)
+  const audioLang = useStore((s) => s.settings.audioLang)
+  const subLang = useStore((s) => s.settings.subLang)
+  const autoNext = useStore((s) => s.settings.autoNext)
   const favs = useStore((s) => s.favorites[pid])
   const isFav = !!favs?.some((f) => f.kind === req.kind && f.id === req.id)
 
@@ -61,6 +77,20 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const [ended, setEnded] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
+  /** cuenta atrás para el siguiente episodio (segundos) */
+  const [nextIn, setNextIn] = useState<number | null>(null)
+
+  // ---------- pistas de audio y subtítulos ----------
+  const [tracks, setTracks] = useState<TrackState>(NO_TRACKS)
+  const [trackMenu, setTrackMenu] = useState(false)
+  /** .mkv: pista de audio elegida (cambiarla reinicia la conversión) */
+  const [audioPick, setAudioPick] = useState<number | null>(null)
+  /** subtítulo elegido por el usuario en este vídeo */
+  const subPick = useRef<string | null>(null)
+  const subTT = useRef(new Map<number, TextTrack>())
+  const cueSeen = useRef(new Set<string>())
+  const trackCtl = useRef<{ audio: (id: string) => void; sub: (id: string) => void } | null>(null)
+  const prefDone = useRef({ audio: false, sub: false })
 
   const { title } = cleanTitle(req.title)
 
@@ -136,6 +166,25 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     setEnded(false)
 
     let currentSrc = ''
+    let unwatch = () => {}
+    trackCtl.current = null
+    /** aplica una vez el idioma preferido de audio y subtítulos */
+    const applyPrefs = (st: TrackState, setA: (id: string) => void, setS: (id: string) => void) => {
+      let aLang = st.audios.find((a) => a.id === st.audio)?.lang ?? ''
+      if (!prefDone.current.audio && st.audios.length) {
+        prefDone.current.audio = true
+        const a = st.audios.find((t) => t.lang === audioLang)
+        if (a && a.id !== st.audio) {
+          setA(a.id)
+          aLang = a.lang
+        }
+      }
+      if (!prefDone.current.sub && st.subs.length) {
+        prefDone.current.sub = true
+        const s = defaultSub(st.subs, subLang, aLang)
+        if (s !== st.sub) setS(s)
+      }
+    }
     const attach = (src: string, isHls: boolean, seek: number) => {
       currentSrc = src
       // Safari (iPhone/iPad) reproduce HLS de forma nativa; en el resto usamos hls.js
@@ -147,6 +196,31 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           startPosition: seek > 0 ? seek : -1,
         })
         hls.current = h
+        const setA = (id: string) => (h.audioTrack = +id)
+        const setS = (id: string) => {
+          h.subtitleTrack = id === '' ? -1 : +id
+          h.subtitleDisplay = id !== ''
+        }
+        const upd = () => {
+          if (cancelled) return
+          applyPrefs(hlsTracks(h), setA, setS)
+          setTracks(hlsTracks(h))
+        }
+        for (const ev of [
+          Hls.Events.MANIFEST_PARSED,
+          Hls.Events.AUDIO_TRACKS_UPDATED,
+          Hls.Events.SUBTITLE_TRACKS_UPDATED,
+          Hls.Events.AUDIO_TRACK_SWITCHED,
+          Hls.Events.SUBTITLE_TRACK_SWITCH,
+        ] as const)
+          h.on(ev, upd)
+        trackCtl.current = {
+          audio: (id) => setA(id),
+          sub: (id) => {
+            setS(id)
+            upd()
+          },
+        }
         h.on(Hls.Events.ERROR, (_e, data) => {
           if (!data.fatal) return
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR && data.details !== 'manifestLoadError') h.startLoad()
@@ -156,6 +230,22 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         h.loadSource(src)
         h.attachMedia(v)
       } else {
+        const upd = () => {
+          if (cancelled) return
+          applyPrefs(nativeTracks(v), (id) => nativeSetAudio(v, id), (id) => nativeSetSub(v, id))
+          setTracks(nativeTracks(v))
+        }
+        unwatch = watchNative(v, upd)
+        trackCtl.current = {
+          audio: (id) => {
+            nativeSetAudio(v, id)
+            upd()
+          },
+          sub: (id) => {
+            nativeSetSub(v, id)
+            upd()
+          },
+        }
         v.src = src
         if (seek > 0) {
           const onMeta = () => {
@@ -216,9 +306,60 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         if (cancelled) return
         const airplayUrl = airplaySupported ? hlsUrlFor(src) : null
         airplayRef.current = !!airplayUrl
+        const showSub = (id: string) => {
+          for (const [n, tt] of subTT.current) tt.mode = String(n) === id ? 'showing' : 'hidden'
+        }
+        trackCtl.current = {
+          audio: (id) => {
+            setAudioPick(+id)
+            setStartAt(v.currentTime)
+          },
+          sub: (id) => {
+            subPick.current = id
+            showSub(id)
+          },
+        }
         mkv = new MkvPlayer(v, src, {
           durationHint: req.duration,
           airplayUrl,
+          audioTrack: audioPick,
+          audioLang,
+          onTracks: (aud, subs, sel) => {
+            if (cancelled) return
+            subs.forEach((t, i) => {
+              if (subTT.current.has(t.number)) return
+              const tt = v.addTextTrack('subtitles', trackLabel(t.name, t.language, i), langCode(t.language))
+              tt.mode = 'hidden'
+              subTT.current.set(t.number, tt)
+            })
+            const audios: TrackOpt[] = aud.map((t, i) => ({
+              id: String(t.number),
+              label: trackLabel(t.name, t.language, i, t.channels),
+              lang: langCode(t.language),
+            }))
+            const so: TrackOpt[] = subs.map((t, i) => ({
+              id: String(t.number),
+              label: trackLabel(t.name, t.language, i),
+              lang: langCode(t.language),
+              forced: isForced(t.name),
+            }))
+            const aLang = audios.find((a) => a.id === String(sel))?.lang ?? ''
+            const sub = subPick.current ?? defaultSub(so, subLang, aLang)
+            subPick.current = sub
+            showSub(sub)
+            setTracks({ audios, audio: sel === null ? null : String(sel), subs: so, sub })
+          },
+          onCue: (n, s, e, text) => {
+            const tt = subTT.current.get(n)
+            const k = `${n}:${Math.round(s * 1000)}`
+            if (!tt || cueSeen.current.has(k)) return
+            cueSeen.current.add(k)
+            try {
+              tt.addCue(new VTTCue(s, e, text))
+            } catch {
+              /* cue no válido */
+            }
+          },
           onError: (m) => {
             if (!cancelled) {
               setError(m)
@@ -266,6 +407,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
 
     return () => {
       cancelled = true
+      unwatch()
       mkv?.destroy()
       hls.current?.destroy()
       hls.current = null
@@ -273,7 +415,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       v.load()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pid, req.kind, req.id, req.ext, mode, startAt, attempt, casting])
+  }, [pid, req.kind, req.id, req.ext, mode, startAt, attempt, casting, audioPick])
 
   // al cerrar: liberar el remux en el servidor (límite de 1 conexión)
   useEffect(() => () => void api.stopTranscode(pid), [pid])
@@ -290,13 +432,18 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   // ---------- progreso ----------
   const position = casting && cast ? cast.time : offset + time
   if (!casting && position > 0) localPos.current = position
+  const watchedDone = useRef(false)
+  const markWatched = useCallback(() => {
+    if (live || watchedDone.current) return
+    watchedDone.current = true
+    store.setWatched(pid, req.kind, req.id, true, req.series?.id)
+  }, [live, pid, req])
   const saveProgress = useCallback(() => {
     if (live || !position || position < 5) return
     const total = duration || 0
-    if (total && position > total * 0.95) {
-      store.removeProgress(pid, req.kind, req.id)
-      return
-    }
+    // los créditos no cuentan: a partir del 95 % lo damos por visto
+    if (total && position > total * 0.95) return markWatched()
+    if (watchedDone.current) return
     store.saveProgress(pid, {
       kind: req.kind,
       id: req.id,
@@ -308,7 +455,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       updated: Date.now(),
       series: req.series,
     })
-  }, [live, position, duration, pid, req])
+  }, [live, position, duration, pid, req, markWatched])
 
   const saveRef = useRef(saveProgress)
   saveRef.current = saveProgress
@@ -427,9 +574,82 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [casting, req.id])
 
+  // ---------- siguiente episodio: cuenta atrás ----------
+  useEffect(() => {
+    if (nextIn === null || !req.next) return
+    if (nextIn <= 0) return onNext(req.next)
+    const t = window.setTimeout(() => setNextIn((n) => (n === null ? null : n - 1)), 1000)
+    return () => clearTimeout(t)
+  }, [nextIn, req.next, onNext])
+
+  const chooseAudio = (o: TrackOpt) => {
+    if (o.id === tracks.audio) return
+    trackCtl.current?.audio(o.id)
+    if (o.lang) store.setSettings({ audioLang: o.lang })
+    setTracks((t) => ({ ...t, audio: o.id }))
+  }
+  const chooseSub = (o: TrackOpt | null) => {
+    const id = o?.id ?? ''
+    trackCtl.current?.sub(id)
+    // los forzados no son una preferencia: dependen del audio
+    if (!o?.forced) store.setSettings({ subLang: o ? o.lang : '' })
+    setTracks((t) => ({ ...t, sub: id }))
+  }
+
+  // ---------- pantalla de bloqueo y Centro de control ----------
+  const actions = useRef({ toggle: () => {}, seekTo: (_t: number) => {}, position: 0 })
+  useEffect(() => {
+    const ms = navigator.mediaSession
+    if (!ms || typeof MediaMetadata === 'undefined') return
+    const series = req.series ? cleanTitle(req.series.name).title : null
+    ms.metadata = new MediaMetadata({
+      title: req.subtitle && series ? req.subtitle.replace(/^T\d+ · E\d+ · /, '') || req.subtitle : title,
+      artist: series ?? (live ? 'TV en vivo' : req.subtitle ?? ''),
+      album: series ? req.subtitle?.match(/^T\d+ · E\d+/)?.[0] ?? 'CarlaTV' : 'CarlaTV',
+      artwork: req.icon ? [{ src: new URL(req.icon, location.href).href, sizes: '512x512' }] : [],
+    })
+    const set = (a: MediaSessionAction, h: MediaSessionActionHandler | null) => {
+      try {
+        ms.setActionHandler(a, h)
+      } catch {
+        /* acción no soportada */
+      }
+    }
+    set('play', () => video.current?.play().catch(() => {}))
+    set('pause', () => video.current?.pause())
+    if (!live) {
+      set('seekbackward', (d) => actions.current.seekTo(actions.current.position - (d.seekOffset ?? 10)))
+      set('seekforward', (d) => actions.current.seekTo(actions.current.position + (d.seekOffset ?? 10)))
+      set('seekto', (d) => d.seekTime !== undefined && actions.current.seekTo(d.seekTime))
+    }
+    set('nexttrack', req.next ? () => onNext(req.next!) : null)
+    return () => {
+      for (const a of ['play', 'pause', 'seekbackward', 'seekforward', 'seekto', 'nexttrack'] as MediaSessionAction[]) set(a, null)
+      ms.metadata = null
+    }
+  }, [req, title, live, onNext])
+
   const now = Date.now() / 1000
   const current = epg.find((e) => e.start && e.end && e.start <= now && e.end > now)
   const upcoming = epg.find((e) => e.start && e.start > now)
+
+  actions.current = { toggle, seekTo, position }
+
+  // posición en la pantalla de bloqueo
+  const posSec = Math.floor(position)
+  useEffect(() => {
+    const ms = navigator.mediaSession
+    const d = duration || 0
+    if (!ms?.setPositionState || live || casting || !(d > 0)) return
+    try {
+      ms.setPositionState({ duration: d, position: Math.min(posSec, d), playbackRate: 1 })
+    } catch {
+      /* valores fuera de rango */
+    }
+  }, [posSec, duration, live, casting])
+  useEffect(() => {
+    if (navigator.mediaSession) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused'
+  }, [playing])
 
   const shownDuration = (casting && cast?.duration) || duration || (video.current && isFinite(video.current.duration) ? offset + video.current.duration : 0)
 
@@ -466,8 +686,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         }}
         onEnded={() => {
           setEnded(true)
-          store.removeProgress(pid, req.kind, req.id)
-          if (req.next) onNext(req.next)
+          markWatched()
+          if (req.next && autoNext) setNextIn(10)
         }}
         onError={(e) => {
           if (hls.current || airplayRef.current) return
@@ -575,6 +795,15 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         <div className="player-actions">
           {mode === 'compat' && <span className="muted small">Modo compatible</span>}
           {mode === 'mse' && <span className="muted small">MKV → MP4</span>}
+          {(tracks.audios.length > 1 || tracks.subs.length > 0) && !casting && (
+            <button
+              className={`icon-btn glass ${tracks.sub ? 'accent' : ''}`}
+              onClick={() => setTrackMenu(true)}
+              aria-label="Audio y subtítulos"
+            >
+              <Icon name="subtitles" />
+            </button>
+          )}
           {req.next && (
             <button className="btn small" onClick={() => onNext(req.next!)}>
               <Icon name="next" size={16} fill /> Siguiente
@@ -608,6 +837,61 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           </button>
         </div>
       </div>
+
+      {ended && req.next && (
+        <div className="next-card">
+          <div className="next-thumb">{req.next.icon && <img src={req.next.icon} alt="" />}</div>
+          <div className="next-text">
+            <span className="muted small">Siguiente episodio</span>
+            <strong>{req.next.subtitle ?? cleanTitle(req.next.title).title}</strong>
+          </div>
+          <div className="row-buttons">
+            <button className="btn primary" onClick={() => onNext(req.next!)}>
+              <Icon name="play" size={16} fill /> {nextIn !== null ? `Ver ahora (${nextIn})` : 'Ver ahora'}
+            </button>
+            {nextIn !== null ? (
+              <button className="btn" onClick={() => setNextIn(null)}>
+                Cancelar
+              </button>
+            ) : (
+              <button className="btn" onClick={onClose}>
+                Cerrar
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {trackMenu && (
+        <div className="track-backdrop" onClick={() => setTrackMenu(false)}>
+          <div className="track-menu" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Audio y subtítulos">
+            <div className="track-col">
+              <h3>Audio</h3>
+              {tracks.audios.map((o) => (
+                <button key={o.id} className={o.id === tracks.audio ? 'on' : ''} onClick={() => chooseAudio(o)}>
+                  <Icon name="check" size={16} /> {o.label}
+                </button>
+              ))}
+            </div>
+            <div className="track-col">
+              <h3>Subtítulos</h3>
+              <button className={tracks.sub === '' ? 'on' : ''} onClick={() => chooseSub(null)}>
+                <Icon name="check" size={16} /> Desactivados
+              </button>
+              {tracks.subs.map((o) => (
+                <button key={o.id} className={o.id === tracks.sub ? 'on' : ''} onClick={() => chooseSub(o)}>
+                  <Icon name="check" size={16} /> {o.label}
+                  {o.forced && !/forz|forced/i.test(o.label) ? ' · Forzados' : ''}
+                </button>
+              ))}
+              {tracks.subs.length === 0 && <p className="muted small">Este vídeo no trae subtítulos de texto.</p>}
+            </div>
+            <button className="icon-btn glass track-close" onClick={() => setTrackMenu(false)} aria-label="Cerrar">
+              <Icon name="close" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {ended && !req.next && (
         <div className="player-error">

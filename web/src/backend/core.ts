@@ -68,6 +68,8 @@ export interface CItem {
   year: number | null
   norm: string
   num: number
+  /** id de TMDB (el mismo título repetido en varias secciones lo comparte) */
+  tmdb: string | null
 }
 
 export interface Catalog {
@@ -102,6 +104,10 @@ export function buildCatalog(kind: Kind, rawCats: unknown, rawItems: unknown): C
       year: year && year >= 1900 && year <= 2100 ? year : null,
       norm: normalize(name),
       num: vNum(r.num) ?? Number.MAX_SAFE_INTEGER,
+      tmdb: (() => {
+        const t = vStr(r.tmdb) ?? vStr(r.tmdb_id)
+        return t && t !== '0' ? t : null
+      })(),
     })
   }
   if (kind === 'live') items.sort((a, b) => a.num - b.num)
@@ -251,4 +257,100 @@ export function epg(raw: unknown): EpgEntry[] {
     start: vNum(e.start_timestamp),
     end: vNum(e.stop_timestamp),
   }))
+}
+
+// ---------- Inicio: estrenos por plataforma y top 10 ----------
+
+export interface HomeRow {
+  key: string
+  title: string
+  /** carrusel numerado (top 10) */
+  ranked?: boolean
+  items: Item[]
+}
+
+const PLATFORMS: { key: string; name: string; re: RegExp }[] = [
+  { key: 'netflix', name: 'Netflix', re: /netflix/i },
+  { key: 'prime', name: 'Prime Video', re: /\bprime\b|amazon/i },
+  { key: 'disney', name: 'Disney+', re: /disney/i },
+  { key: 'hbo', name: 'HBO Max', re: /\bhbo\b/i },
+  { key: 'apple', name: 'Apple TV+', re: /apple/i },
+  { key: 'movistar', name: 'Movistar+', re: /movistar/i },
+  { key: 'skyshowtime', name: 'SkyShowtime', re: /sky ?showtime/i },
+]
+/** secciones que no son estrenos "normales" */
+const SIDE = /kids|infantil|docu|podcast|stand.?up|music|wwe|adult|reality|asia|anim|produktion|concierto|teatro|deport|sport|xxx|navidad/i
+
+/** De entre las copias de un título, la "normal" (sin 4K, Dolby…) es la más ligera. */
+const plainScore = (name: string) => (/^[^-]*(4k|hdr|dv|do|uhd|3840)[^-]* - /i.test(name) ? 1 : 0)
+
+function dedupe(list: CItem[]): CItem[] {
+  const best = new Map<string, CItem>()
+  const order: string[] = []
+  for (const it of list) {
+    const k = it.tmdb ?? it.norm
+    const cur = best.get(k)
+    if (!cur) {
+      best.set(k, it)
+      order.push(k)
+    } else if (plainScore(it.name) < plainScore(cur.name)) best.set(k, it)
+  }
+  return order.map((k) => best.get(k)!)
+}
+
+function platformCats(cat: Catalog, re: RegExp, lang?: string | null): Set<string> {
+  const cands = cat.categories.filter((c) => re.test(c.name) && !SIDE.test(c.name))
+  const pick = lang
+    ? cands.filter((c) => matchesLang(c.name, lang))
+    : cands.filter((c) => re.test(c.name.trim().split(/\s+/)[0])) // "NETFLIX MOVIES": la general
+  return new Set(pick.map((c) => c.id))
+}
+
+function topOf(cat: Catalog, kind: Kind, lang: string | null | undefined, img: (u: string | null) => string | null): Item[] {
+  // popularidad aproximada: en cuántas secciones aparece el mismo título
+  const copies = new Map<string, number>()
+  for (const it of cat.items) if (it.tmdb) copies.set(it.tmdb, (copies.get(it.tmdb) ?? 0) + 1)
+  const side = new Set(cat.categories.filter((c) => SIDE.test(c.name)).map((c) => c.id))
+  const year = new Date().getFullYear()
+  const cands = filterItems(cat, null, lang).filter(
+    (it) =>
+      it.tmdb &&
+      it.rating !== null &&
+      it.rating >= 5.5 &&
+      it.year !== null &&
+      it.year >= year - 1 &&
+      it.year <= year &&
+      !it.cats.every((c) => side.has(c)),
+  )
+  // la nota sin número de votos engaña (un 10 suele ser de pocos votos): la limitamos
+  const score = (it: CItem) => Math.min(it.rating!, 8.5) * Math.log(1 + (copies.get(it.tmdb!) ?? 1))
+  return dedupe(cands.sort((a, b) => score(b) - score(a)))
+    .slice(0, 10)
+    .map((i) => toItem(i, kind, img))
+}
+
+export function homeRows(movies: Catalog, series: Catalog, lang: string | null | undefined, img: (u: string | null) => string | null): HomeRow[] {
+  const rows: HomeRow[] = []
+  const tm = topOf(movies, 'movie', lang, img)
+  const ts = topOf(series, 'series', lang, img)
+  if (tm.length >= 5) rows.push({ key: 'top-movies', title: 'Top 10 películas', ranked: true, items: tm })
+  if (ts.length >= 5) rows.push({ key: 'top-series', title: 'Top 10 series', ranked: true, items: ts })
+  for (const p of PLATFORMS) {
+    const mc = platformCats(movies, p.re, lang)
+    const sc = platformCats(series, p.re, lang)
+    const pick = (cat: Catalog, ids: Set<string>, kind: Kind) =>
+      dedupe(cat.items.filter((i) => i.cats.some((c) => ids.has(c))).sort((a, b) => b.added - a.added))
+        .slice(0, 20)
+        .map((i) => toItem(i, kind, img))
+    // series y películas alternadas, para que se vean las dos
+    const pm = pick(movies, mc, 'movie')
+    const ps = pick(series, sc, 'series')
+    const items: Item[] = []
+    for (let i = 0; items.length < 20 && (i < pm.length || i < ps.length); i++) {
+      if (i < ps.length) items.push(ps[i])
+      if (i < pm.length && items.length < 20) items.push(pm[i])
+    }
+    if (items.length >= 4) rows.push({ key: p.key, title: `Novedades en ${p.name}`, items })
+  }
+  return rows
 }

@@ -4,7 +4,7 @@
 // a las consultas de paginación y búsqueda.
 
 import type { Kind } from '../api'
-import { buildCatalog, filterItems, search, sortItems, toItem, type Catalog } from './core'
+import { buildCatalog, filterItems, homeRows, search, sortItems, toItem, type Catalog } from './core'
 import { imageUrl } from './images'
 
 const TTL = 6 * 3600 * 1000
@@ -83,7 +83,7 @@ async function fetchCatalog(key: string, c: Creds, kind: Kind): Promise<Catalog>
 }
 
 async function catalog(pid: string, c: Creds, kind: Kind, refresh = false): Promise<Catalog> {
-  const key = `${pid}:${kind}`
+  const key = `${pid}:${kind}:v2` // v2: incluye el id de TMDB
   if (!refresh && memory.has(key)) return memory.get(key)!
   if (inflight.has(key)) return inflight.get(key)!
   const p = (async () => {
@@ -119,6 +119,7 @@ type Msg =
       limit?: number
     }
   | { op: 'search'; pid: string; creds: Creds; q: string; lang?: string; limit?: number }
+  | { op: 'home'; pid: string; creds: Creds; lang?: string }
 
 async function handle(m: Msg): Promise<unknown> {
   switch (m.op) {
@@ -137,6 +138,10 @@ async function handle(m: Msg): Promise<unknown> {
         offset,
         items: list.slice(offset, offset + limit).map((i) => toItem(i, m.kind, imageUrl)),
       }
+    }
+    case 'home': {
+      const [mv, sr] = await Promise.all([catalog(m.pid, m.creds, 'movie'), catalog(m.pid, m.creds, 'series')])
+      return homeRows(mv, sr, m.lang, imageUrl)
     }
     case 'search': {
       const kinds: Kind[] = ['live', 'movie', 'series']

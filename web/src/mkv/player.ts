@@ -55,6 +55,42 @@ export interface MkvPlayerEvents {
   onRemote?: () => void
   /** vuelve al iPhone y la conversión local ya no sirve: hay que empezar otra en `t` */
   onLocalAgain?: (t: number) => void
+  /** pista de audio elegida (número de pista); si no, por idioma */
+  audioTrack?: number | null
+  /** idioma de audio preferido ("spa", "eng"…) */
+  audioLang?: string | null
+  /** pistas disponibles, al abrir el fichero */
+  onTracks?: (audio: Track[], subs: Track[], selectedAudio: number | null) => void
+  /** un subtítulo (texto ya limpio) */
+  onCue?: (track: number, start: number, end: number, text: string) => void
+}
+
+/** "spa", "es", "es-ES", "esp"… → "es" */
+export function langCode(l: string | null | undefined): string {
+  const x = (l ?? '').toLowerCase()
+  if (/^(spa|es|esp|cas)/.test(x)) return 'es'
+  if (/^(eng|en)/.test(x)) return 'en'
+  if (/^(fre|fra|fr)/.test(x)) return 'fr'
+  if (/^(ger|deu|de)/.test(x)) return 'de'
+  if (/^(ita|it)/.test(x)) return 'it'
+  if (/^(por|pt)/.test(x)) return 'pt'
+  if (/^(cat|ca)/.test(x)) return 'ca'
+  return x.slice(0, 2)
+}
+
+/** Texto de un bloque de subtítulos de Matroska → texto para VTTCue. */
+export function subtitleText(codec: string, data: Uint8Array): string {
+  let t = new TextDecoder().decode(data)
+  if (/ASS|SSA/.test(codec)) {
+    // ReadOrder, Layer, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+    const parts = t.split(',')
+    t = parts.length >= 9 ? parts.slice(8).join(',') : t
+    t = t.replace(/\{[^}]*\}/g, '').replace(/\\N/gi, '\n').replace(/\\h/g, ' ')
+  }
+  return t
+    .replace(/<(?!\/?[biu]>)[^>]*>/gi, '')
+    .replace(/\r/g, '')
+    .trim()
 }
 
 export class MkvPlayer {
@@ -69,6 +105,8 @@ export class MkvPlayer {
   private objectUrl: string
   private info!: MkvInfo
   private lanes: Lane[] = []
+  /** pistas de subtítulos de texto */
+  private subs: Track[] = []
   private cues: Promise<[number, number][]> | null = null
   private ctrl: AbortController | null = null
   private loop: Promise<void> | null = null
@@ -201,10 +239,17 @@ export class MkvPlayer {
 
       const video = this.info.tracks.find((t) => t.type === 'video')
       const audios = this.info.tracks.filter((t) => t.type === 'audio')
-      const lang = (t: Track) => /^(spa|es|esp)/i.test(t.language)
-      const audio = audios.find(lang) ?? audios.find((t) => t.isDefault) ?? audios[0]
+      const want = langCode(this.ev.audioLang || 'es')
+      const lang = (t: Track) => langCode(t.language) === want
+      const audio =
+        audios.find((t) => t.number === this.ev.audioTrack) ??
+        audios.find(lang) ??
+        audios.find((t) => t.isDefault) ??
+        audios[0]
       if (!video) throw new Error('El vídeo no tiene pista de imagen')
       this.lanes = [new Lane(video, 1), ...(audio ? [new Lane(audio, 2)] : [])]
+      this.subs = this.info.tracks.filter((t) => t.type === 'subtitle')
+      this.ev.onTracks?.(audios, this.subs, audio?.number ?? null)
 
       this.video.addEventListener('seeking', this.onSeeking)
       await this.run(at)
@@ -292,7 +337,7 @@ export class MkvPlayer {
   }
 
   private async feed(pos: number, sync: boolean, signal: AbortSignal, startAt: number) {
-    const parser = new ClusterParser(this.info, pos, this.lanes.map((l) => l.track), (s) => this.onSample(s), sync)
+    const parser = new ClusterParser(this.info, pos, [...this.lanes.map((l) => l.track), ...this.subs], (s) => this.onSample(s), sync)
     const take = async (value: Uint8Array) => {
       this.reresolved = false
       parser.push(value)
@@ -428,6 +473,12 @@ export class MkvPlayer {
   // ---------- muestras → fragmentos ----------
 
   private onSample(s: Sample) {
+    const sub = this.subs.find((t) => t.number === s.track)
+    if (sub) {
+      const text = subtitleText(sub.codec, s.data)
+      if (text) this.ev.onCue?.(sub.number, s.pts, s.pts + (s.dur && s.dur > 0 ? s.dur : 3), text)
+      return
+    }
     const lane = this.lanes.find((l) => l.track.number === s.track)
     if (!lane) return
     lane.seen++

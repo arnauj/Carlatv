@@ -5,7 +5,9 @@ import { children, ID, readFloat, readHeader, readString, readUint, readVint, TO
 
 export interface Track {
   number: number
-  type: 'video' | 'audio'
+  type: 'video' | 'audio' | 'subtitle'
+  /** nombre de la pista ("Castellano", "Forzados"…) */
+  name: string
   codec: string
   priv: Uint8Array | null
   width: number
@@ -26,6 +28,8 @@ export interface Sample {
   pts: number
   key: boolean
   data: Uint8Array
+  /** duración en segundos (BlockDuration; la usan los subtítulos) */
+  dur?: number
 }
 
 export interface MkvInfo {
@@ -86,6 +90,7 @@ function parseTracks(b: Uint8Array, start: number, end: number): Track[] {
     const t: Track = {
       number: 0,
       type: 'video',
+      name: '',
       codec: '',
       priv: null,
       width: 0,
@@ -108,6 +113,9 @@ function parseTracks(b: Uint8Array, start: number, end: number): Track[] {
           break
         case ID.CodecID:
           t.codec = readString(b, c.pos, c.size)
+          break
+        case ID.Name:
+          t.name = readString(b, c.pos, c.size)
           break
         case ID.CodecPrivate:
           t.priv = b.slice(c.pos, c.pos + c.size)
@@ -153,6 +161,10 @@ function parseTracks(b: Uint8Array, start: number, end: number): Track[] {
     }
     if (type === 1 || type === 2) {
       t.type = type === 1 ? 'video' : 'audio'
+      out.push(t)
+    } else if (type === 17 && /^S_TEXT\/(UTF8|ASS|SSA|WEBVTT)$/.test(t.codec)) {
+      // sólo subtítulos de texto (los de imagen, PGS/VobSub, no se pueden pintar aquí)
+      t.type = 'subtitle'
       out.push(t)
     }
   }
@@ -389,11 +401,13 @@ export class ClusterParser {
         else {
           let block: Uint8Array | null = null
           let ref = false
+          let dur: number | undefined
           for (const c of children(body, 0, body.length)) {
             if (c.id === ID.Block) block = body.subarray(c.pos, c.pos + c.size)
             if (c.id === ID.ReferenceBlock) ref = true
+            if (c.id === ID.BlockDuration) dur = (readUint(body, c.pos, c.size) * this.info.timecodeScale) / 1e9
           }
-          if (block) this.block(block, !ref)
+          if (block) this.block(block, !ref, dur)
         }
         this.consume(h.len + h.size)
         continue
@@ -416,7 +430,7 @@ export class ClusterParser {
     }
   }
 
-  private block(b: Uint8Array, key: boolean) {
+  private block(b: Uint8Array, key: boolean, dur?: number) {
     const tn = readVint(b, 0)!
     const track = this.wanted.get(tn.value)
     if (!track) return
@@ -475,7 +489,7 @@ export class ClusterParser {
         data = d
       }
       const step = track.defaultDuration ? track.defaultDuration / 1000 : 0
-      this.onSample({ track: track.number, pts: pts + i * step, key: key || track.type === 'audio', data })
+      this.onSample({ track: track.number, pts: pts + i * step, key: key || track.type !== 'video', data, dur })
     })
   }
 }

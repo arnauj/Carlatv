@@ -1,6 +1,6 @@
 import { getState } from '../store'
 import { ApiError, type Account, type Kind } from '../api'
-import { epg, movieInfo, seriesInfo, vNum, vStr } from './core'
+import { epg, movieInfo, seriesInfo, vNum, vStr, type HomeRow } from './core'
 import { imageUrl } from './images'
 import { normalizeServerUrl, playlistId, type Backend, type Creds } from './index'
 
@@ -138,6 +138,10 @@ export class DirectBackend implements Backend {
 
   search(pid: string, q: string, lang?: string, limit = 40) {
     return this.rpc<Awaited<ReturnType<Backend['search']>>>({ op: 'search', pid, creds: this.creds(pid), q, lang, limit })
+  }
+
+  home(pid: string, lang?: string) {
+    return this.rpc<HomeRow[]>({ op: 'home', pid, creds: this.creds(pid), lang })
   }
 
   async movie(pid: string, id: number) {

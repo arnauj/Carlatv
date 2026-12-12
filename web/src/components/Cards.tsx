@@ -54,6 +54,24 @@ export function PosterCard({ item, onClick, progress }: { item: Item; onClick: (
   )
 }
 
+/** Tarjeta de top 10: número grande detrás de la carátula. */
+export function RankCard({ item, rank, onClick }: { item: Item; rank: number; onClick: () => void }) {
+  const { title } = cleanTitle(item.name)
+  return (
+    <button className="rank-card" onClick={onClick} title={item.name}>
+      <span className="rank-num" aria-hidden>
+        {rank}
+      </span>
+      <div className="poster">
+        <Thumb src={item.icon} alt={item.name} />
+      </div>
+      <span className="sr-only">
+        {rank}. {title}
+      </span>
+    </button>
+  )
+}
+
 export function ChannelCard({ item, onClick, active }: { item: Item; onClick: () => void; active?: boolean }) {
   return (
     <button className={`channel-card ${active ? 'active' : ''}`} onClick={onClick} title={item.name}>

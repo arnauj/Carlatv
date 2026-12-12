@@ -16,6 +16,7 @@ export const ID = {
   TrackType: 0x83,
   FlagDefault: 0x88,
   CodecID: 0x86,
+  Name: 0x536e,
   CodecPrivate: 0x63a2,
   DefaultDuration: 0x23e383,
   Language: 0x22b59c,

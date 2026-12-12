@@ -5,6 +5,8 @@
 //    añade el modo compatible (ffmpeg) y evita bloqueos de contenido mixto.
 
 import type { Account, Category, EpgEntry, Kind, MovieInfo, Page, SearchResult, SeriesInfo } from '../api'
+import type { HomeRow } from './core'
+export type { HomeRow } from './core'
 
 export interface Creds {
   url: string
@@ -33,6 +35,8 @@ export interface Backend {
   movie(pid: string, id: number): Promise<MovieInfo>
   series(pid: string, id: number): Promise<SeriesInfo>
   epg(pid: string, id: number): Promise<EpgEntry[]>
+  /** Carruseles extra de Inicio (top 10, novedades por plataforma) */
+  home(pid: string, lang?: string): Promise<HomeRow[]>
   playUrl(pid: string, kind: Kind, id: number, ext: string): string
   transcode(pid: string, b: { kind: Kind; id: number; ext: string; start: number }): Promise<{ url: string; start: number }>
   stopTranscode(pid: string): void
@@ -67,6 +71,7 @@ export const api: Backend = {
   movie: (pid, id) => cur().movie(pid, id),
   series: (pid, id) => cur().series(pid, id),
   epg: (pid, id) => cur().epg(pid, id),
+  home: (pid, l) => cur().home(pid, l),
   playUrl: (pid, k, id, e) => cur().playUrl(pid, k, id, e),
   transcode: (pid, b) => cur().transcode(pid, b),
   stopTranscode: (pid) => cur().stopTranscode(pid),

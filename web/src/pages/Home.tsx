@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, type Item } from '../api'
-import { ChannelCard, PosterCard, Row, Spinner } from '../components/Cards'
+import type { HomeRow } from '../backend'
+import { ChannelCard, PosterCard, RankCard, Row, Spinner } from '../components/Cards'
 import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
 import { go } from '../router'
@@ -17,6 +18,7 @@ export function Home({ visible }: { visible: boolean }) {
   const progressMap = useStore((s) => s.progress[pid])
   const [movies, setMovies] = useState<Item[]>([])
   const [series, setSeries] = useState<Item[]>([])
+  const [extra, setExtra] = useState<HomeRow[]>([])
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -25,7 +27,11 @@ export function Home({ visible }: { visible: boolean }) {
       api.items(pid, 'movie', { sort: 'added', limit: 20, lang: lang || undefined }).then((p) => setMovies(p.items)),
       api.items(pid, 'series', { sort: 'added', limit: 20, lang: lang || undefined }).then((p) => setSeries(p.items)),
     ]).then(() => setLoading(false))
+    // top 10 y novedades por plataforma: necesitan los catálogos completos
+    api.home(pid, lang || undefined).then(setExtra, () => setExtra([]))
   }, [pid, lang, visible])
+
+  const openItem = (m: Item) => go(m.kind === 'series' ? { name: 'show', id: m.id } : { name: 'movie', id: m.id })
 
   // "Continuar viendo": una entrada por serie (el último episodio)
   const continueList: Progress[] = []
@@ -140,6 +146,22 @@ export function Home({ visible }: { visible: boolean }) {
             <PosterCard key={m.id} item={m} onClick={() => go({ name: 'show', id: m.id })} />
           ))}
         </Row>
+      )}
+
+      {extra.map((r) =>
+        r.ranked ? (
+          <Row key={r.key} title={r.title}>
+            {r.items.map((m, i) => (
+              <RankCard key={`${m.kind}${m.id}`} item={m} rank={i + 1} onClick={() => openItem(m)} />
+            ))}
+          </Row>
+        ) : (
+          <Row key={r.key} title={r.title}>
+            {r.items.map((m) => (
+              <PosterCard key={`${m.kind}${m.id}`} item={m} onClick={() => openItem(m)} />
+            ))}
+          </Row>
+        ),
       )}
 
       {loading && movies.length === 0 && <Spinner label="Preparando el catálogo…" />}

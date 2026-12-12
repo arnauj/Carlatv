@@ -157,16 +157,37 @@ export function SeriesDetail({ id }: { id: number }) {
   const { pid, play } = useApp()
   const { data, error, retry } = useLoad(() => api.series(pid, id), [pid, id])
   const progress = useStore((s) => s.progress[pid])
+  const watched = useStore((s) => s.watched[pid])
   const [season, setSeason] = useState<number | null>(null)
 
-  // última temporada vista o la primera
   const lastSeen = progress
     ? Object.values(progress)
         .filter((p) => p.series?.id === id)
         .sort((a, b) => b.updated - a.updated)[0]
     : undefined
-  const current = season ?? lastSeen?.series?.season ?? data?.seasons[0]?.season ?? null
+
+  // ¿Por dónde seguir? El episodio empezado o, si el último se terminó, el siguiente sin ver.
+  const all = data ? data.seasons.flatMap((x) => x.episodes.map((e, i) => ({ s: x.season, e, n: e.num ?? i + 1 }))) : []
+  const seenAt = (epId: number) => watched?.[itemKey('series', epId)]?.at
+  let lastW = -1
+  all.forEach((x, i) => {
+    const at = seenAt(x.e.id)
+    if (at && (lastW < 0 || at > seenAt(all[lastW].e.id)!)) lastW = i
+  })
+  let target: { s: number; e: Episode; n: number; resume?: number; label: string } | null = null
+  const resumeIdx = lastSeen ? all.findIndex((x) => x.e.id === lastSeen.id) : -1
+  if (resumeIdx >= 0 && (lastW < 0 || lastSeen!.updated > seenAt(all[lastW].e.id)!)) {
+    const x = all[resumeIdx]
+    target = { ...x, resume: lastSeen!.position, label: `Continuar T${x.s} · E${x.n}` }
+  } else if (lastW >= 0) {
+    const nx = all.slice(lastW + 1).find((x) => !seenAt(x.e.id))
+    if (nx) target = { ...nx, label: `Continuar T${nx.s} · E${nx.n}` }
+    else if (all[0]) target = { ...all[0], label: 'Volver a verla' }
+  } else if (all[0]) target = { ...all[0], label: `Reproducir T${all[0].s} · E${all[0].n}` }
+
+  const current = season ?? target?.s ?? data?.seasons[0]?.season ?? null
   const seasonData = data?.seasons.find((s) => s.season === current)
+  const seasonSeen = seasonData ? seasonData.episodes.filter((e) => seenAt(e.id)).length : 0
 
   const request = (s: number, ep: Episode, resume?: number): PlayRequest => {
     const list = data!.seasons.flatMap((x) => x.episodes.map((e) => ({ s: x.season, e })))
@@ -199,26 +220,10 @@ export function SeriesDetail({ id }: { id: number }) {
         <>
           <Hero info={data}>
             <div className="hero-actions">
-              {lastSeen ? (
-                <button
-                  className="btn primary"
-                  onClick={() => {
-                    const s = data.seasons.find((x) => x.season === lastSeen.series?.season)
-                    const ep = s?.episodes.find((e) => e.id === lastSeen.id)
-                    if (s && ep) play(request(s.season, ep, lastSeen.position))
-                  }}
-                >
-                  <Icon name="play" size={18} fill /> Continuar
+              {target && (
+                <button className="btn primary" onClick={() => play(request(target.s, target.e, target.resume))}>
+                  <Icon name="play" size={18} fill /> {target.label}
                 </button>
-              ) : (
-                data.seasons[0]?.episodes[0] && (
-                  <button
-                    className="btn primary"
-                    onClick={() => play(request(data.seasons[0].season, data.seasons[0].episodes[0]))}
-                  >
-                    <Icon name="play" size={18} fill /> Reproducir
-                  </button>
-                )
               )}
               <FavButton kind="series" id={id} name={data.name ?? ''} icon={data.cover} />
             </div>
@@ -239,34 +244,67 @@ export function SeriesDetail({ id }: { id: number }) {
                   </button>
                 ))}
               </div>
+              {seasonData && seasonData.episodes.length > 0 && (
+                <div className="season-meta">
+                  <span className="muted small">
+                    {seasonSeen === seasonData.episodes.length
+                      ? 'Temporada vista'
+                      : `${seasonSeen} de ${seasonData.episodes.length} episodios vistos`}
+                  </span>
+                  <button
+                    className="link small"
+                    onClick={() => {
+                      const on = seasonSeen < seasonData.episodes.length
+                      for (const e of seasonData.episodes) store.setWatched(pid, 'series', e.id, on, id)
+                    }}
+                  >
+                    {seasonSeen < seasonData.episodes.length ? 'Marcar temporada como vista' : 'Desmarcar temporada'}
+                  </button>
+                </div>
+              )}
               <div className="episodes">
                 {seasonData?.episodes.map((ep, i) => {
                   const p = progress?.[itemKey('series', ep.id)]
+                  const seen = !!seenAt(ep.id)
+                  const isNext = target?.e.id === ep.id
                   return (
-                    <button
-                      key={ep.id}
-                      className="episode"
-                      onClick={() => play(request(seasonData.season, ep, p?.position))}
-                    >
-                      <div className="episode-thumb">
-                        <Thumb src={ep.image || data.cover} alt={ep.title ?? ''} />
-                        <span className="episode-play">
-                          <Icon name="play" size={18} fill />
-                        </span>
-                        {p && p.duration > 0 && (
-                          <div className="progress">
-                            <div style={{ width: `${(p.position / p.duration) * 100}%` }} />
-                          </div>
-                        )}
-                      </div>
-                      <div className="episode-text">
-                        <strong>
-                          {ep.num ?? i + 1}. {ep.title ? shortEpTitle(ep.title, data.name ?? '') : `Episodio ${ep.num ?? i + 1}`}
-                        </strong>
-                        {prettyDuration(ep.duration) && <span className="muted small">{prettyDuration(ep.duration)}</span>}
-                        {ep.plot && <p className="muted small clamp">{ep.plot}</p>}
-                      </div>
-                    </button>
+                    <div key={ep.id} className={`episode ${seen ? 'seen' : ''} ${isNext ? 'next' : ''}`}>
+                      <button className="episode-main" onClick={() => play(request(seasonData.season, ep, p?.position))}>
+                        <div className="episode-thumb">
+                          <Thumb src={ep.image || data.cover} alt={ep.title ?? ''} />
+                          <span className="episode-play">
+                            <Icon name="play" size={18} fill />
+                          </span>
+                          {p && p.duration > 0 && (
+                            <div className="progress">
+                              <div style={{ width: `${(p.position / p.duration) * 100}%` }} />
+                            </div>
+                          )}
+                        </div>
+                        <div className="episode-text">
+                          <strong>
+                            {ep.num ?? i + 1}. {ep.title ? shortEpTitle(ep.title, data.name ?? '') : `Episodio ${ep.num ?? i + 1}`}
+                          </strong>
+                          <span className="muted small">
+                            {[
+                              prettyDuration(ep.duration),
+                              seen ? 'Visto' : p && p.duration > 0 ? `Quedan ${Math.max(1, Math.round((p.duration - p.position) / 60))} min` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
+                          {ep.plot && <p className="muted small clamp">{ep.plot}</p>}
+                        </div>
+                      </button>
+                      <button
+                        className={`ep-watch ${seen ? 'on' : ''}`}
+                        onClick={() => store.setWatched(pid, 'series', ep.id, !seen, id)}
+                        aria-label={seen ? 'Marcar como no visto' : 'Marcar como visto'}
+                        aria-pressed={seen}
+                      >
+                        <Icon name="check" size={16} />
+                      </button>
+                    </div>
                   )
                 })}
               </div>

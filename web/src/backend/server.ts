@@ -1,5 +1,6 @@
 import { ApiError, type Kind } from '../api'
 import type { Backend } from './index'
+import type { HomeRow } from './core'
 
 /** Cliente del servidor CarlaTV en Rust (puede estar en otro dominio). */
 export class ServerBackend implements Backend {
@@ -66,6 +67,10 @@ export class ServerBackend implements Backend {
     for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== null && v !== '') p.set(k, String(v))
     return this.fixItems(await this.req<Awaited<ReturnType<Backend['items']>>>(`/p/${pid}/items/${kind}?${p}`))
   }
+  async home(): Promise<HomeRow[]> {
+    return [] // el servidor Rust aún no los calcula
+  }
+
   async search(pid: string, q: string, lang?: string, limit = 40) {
     const p = new URLSearchParams({ q, limit: String(limit) })
     if (lang) p.set('lang', lang)

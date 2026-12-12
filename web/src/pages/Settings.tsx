@@ -88,6 +88,13 @@ export function Settings() {
         <h2>Reproducción</h2>
         <label className="toggle">
           <span>
+            <strong>Siguiente episodio automático</strong>
+            <span className="muted small block">Al acabar un episodio, empieza el siguiente tras una cuenta atrás de 10 s.</span>
+          </span>
+          <input type="checkbox" checked={settings.autoNext} onChange={(e) => store.setSettings({ autoNext: e.target.checked })} />
+        </label>
+        <label className="toggle">
+          <span>
             <strong>Modo compatible siempre</strong>
             <span className="muted small block">
               Re-empaqueta el vídeo en el servidor con ffmpeg. Úsalo si las películas no se ven en tu dispositivo.
