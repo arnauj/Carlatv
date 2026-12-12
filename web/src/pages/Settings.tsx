@@ -103,19 +103,7 @@ export function Settings() {
         </label>
       </section>
 
-      <section className="card">
-        <h2>Catálogo</h2>
-        <button
-          className="btn ghost wide"
-          onClick={async () => {
-            await Promise.all((['live', 'movie', 'series'] as const).map((k) => api.categories(pid, k, true)))
-            location.reload()
-          }}
-        >
-          <Icon name="refresh" size={18} /> Actualizar catálogo ahora
-        </button>
-        <p className="muted small">El servidor lo actualiza automáticamente cada 6 horas.</p>
-      </section>
+<CatalogSection pid={pid} />
 
       {api.mode === 'direct' && <RelaySection />}
 
@@ -123,6 +111,79 @@ export function Settings() {
 
       <p className="muted small center pad">CarlaTV · versión {appVersion}</p>
     </div>
+  )
+}
+
+type CatKind = 'live' | 'movie' | 'series'
+const CAT_LABEL: Record<CatKind, string> = { live: 'TV en vivo', movie: 'Películas', series: 'Series' }
+type CatState = { s: 'idle' } | { s: 'wait' } | { s: 'loading'; since: number } | { s: 'done'; total: number } | { s: 'error'; msg: string }
+
+function CatalogSection({ pid }: { pid: string }) {
+  const [st, setSt] = useState<Record<CatKind, CatState>>({ live: { s: 'idle' }, movie: { s: 'idle' }, series: { s: 'idle' } })
+  const [, tick] = useState(0)
+  const busy = Object.values(st).some((x) => x.s === 'loading' || x.s === 'wait')
+  const set = (k: CatKind, v: CatState) => setSt((o) => ({ ...o, [k]: v }))
+
+  // segundos transcurridos mientras descarga
+  useEffect(() => {
+    if (!busy) return
+    const t = setInterval(() => tick((n) => n + 1), 1000)
+    return () => clearInterval(t)
+  }, [busy])
+
+  const run = async (kinds: CatKind[]) => {
+    kinds.forEach((k) => set(k, { s: 'wait' }))
+    // de una en una: el proveedor solo admite una conexión
+    for (const k of kinds) {
+      set(k, { s: 'loading', since: Date.now() })
+      try {
+        const r = await api.categories(pid, k, true)
+        set(k, { s: 'done', total: r.total })
+      } catch (e) {
+        set(k, { s: 'error', msg: (e as Error).message || 'Error' })
+      }
+    }
+  }
+
+  const status = (k: CatKind) => {
+    const x = st[k]
+    if (x.s === 'wait') return <span className="muted">En cola…</span>
+    if (x.s === 'loading')
+      return (
+        <span className="cat-loading">
+          <span className="btn-spinner" /> Descargando… {Math.round((Date.now() - x.since) / 1000)} s
+        </span>
+      )
+    if (x.s === 'done') return <span className="cat-ok">✓ {x.total.toLocaleString('es-ES')} {x.total === 1 ? 'título' : 'títulos'}</span>
+    if (x.s === 'error') return <span className="cat-err">{x.msg}</span>
+    return null
+  }
+
+  return (
+    <section className="card">
+      <h2>Catálogo</h2>
+      <div className="cat-rows">
+        {(Object.keys(CAT_LABEL) as CatKind[]).map((k) => (
+          <div className="cat-row" key={k}>
+            <div className="cat-name">
+              <strong>{CAT_LABEL[k]}</strong>
+              {status(k)}
+            </div>
+            <button className="btn small ghost" disabled={busy} onClick={() => run([k])} aria-label={`Actualizar ${CAT_LABEL[k]}`}>
+              <Icon name="refresh" size={16} /> Actualizar
+            </button>
+          </div>
+        ))}
+      </div>
+      <button className="btn ghost wide" disabled={busy} onClick={() => run(['live', 'movie', 'series'])}>
+        {busy ? <span className="btn-spinner" /> : <Icon name="refresh" size={18} />} {busy ? 'Actualizando…' : 'Actualizar todo'}
+      </button>
+      <p className="muted small">
+        {api.mode === 'direct'
+          ? 'Se actualiza solo cada 6 horas. Las películas son la lista más grande y pueden tardar hasta un minuto.'
+          : 'El servidor lo actualiza automáticamente cada 6 horas.'}
+      </p>
+    </section>
   )
 }
 

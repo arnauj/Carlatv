@@ -1517,3 +1517,48 @@ h2 {
 .cast-banner svg {
   color: var(--accent-2);
 }
+
+/* ---------- Ajustes: catálogo ---------- */
+.cat-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 14px;
+}
+.cat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.cat-row:last-child {
+  border-bottom: 0;
+}
+.cat-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 14px;
+  min-width: 0;
+}
+.cat-name strong {
+  font-size: 16px;
+}
+.cat-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted, #a1a1aa);
+}
+.cat-loading .btn-spinner {
+  width: 14px;
+  height: 14px;
+}
+.cat-ok {
+  color: #4ade80;
+}
+.cat-err {
+  color: #f87171;
+}
