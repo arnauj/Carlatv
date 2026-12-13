@@ -14,6 +14,7 @@ export type Route =
   | { name: 'movie'; id: number }
   | { name: 'show'; id: number }
   | { name: 'guide' }
+  | { name: 'receiver' }
 
 export function parse(hash: string): Route {
   const [, a = '', b] = hash.replace(/^#/, '').split('/')
@@ -36,6 +37,8 @@ export function parse(hash: string): Route {
       return { name: 'show', id: Number(b) }
     case 'guia':
       return { name: 'guide' }
+    case 'receptor':
+      return { name: 'receiver' }
     default:
       return { name: 'home' }
   }
@@ -61,6 +64,8 @@ export function href(r: Route): string {
       return `#/pelicula/${r.id}`
     case 'show':
       return `#/serie/${r.id}`
+    case 'receiver':
+      return '#/receptor'
     case 'guide':
       return '#/guia'
   }

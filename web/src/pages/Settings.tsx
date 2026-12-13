@@ -7,6 +7,7 @@ import { back, go } from '../router'
 import { store, useStore, type Playlist } from '../store'
 import { appVersion, checkUpdate, forceReload } from '../update'
 import relayCode from '../relay/worker.js?raw'
+import { forgetTv, linkedTv, tvLinkAvailable } from '../tvlink'
 
 const LANGS = ['', 'ES', 'EN', 'FR', 'IT', 'DE', 'PT', 'AR', 'LAT']
 
@@ -83,6 +84,8 @@ export function Settings() {
       </section>
 
       <ServerSection />
+
+      <TvSection />
 
       <section className="card">
         <h2>Reproducción</h2>
@@ -539,6 +542,53 @@ function RelaySection() {
         </>
       )}
       {msg && <p className="muted small">{msg}</p>}
+    </section>
+  )
+}
+
+/** Enviar a una tele con CarlaTV (Android TV, Google TV, Fire TV). */
+function TvSection() {
+  const [avail, setAvail] = useState<boolean | null>(null)
+  const [tv, setTv] = useState(() => linkedTv())
+  useEffect(() => {
+    tvLinkAvailable().then(setAvail)
+  }, [])
+  return (
+    <section className="card">
+      <h2>Televisor</h2>
+      {avail === false ? (
+        <p className="muted small">
+          Para enviar a una tele Android abre CarlaTV desde <strong>http://carlatv.neleste.com</strong>: esta versión no tiene el enlace con la tele.
+        </p>
+      ) : (
+        <>
+          <p className="muted small">
+            Para ver en una tele Android TV, Google TV o Fire TV: abre en su navegador <strong>{location.host}/#/receptor</strong>. Saldrá un código; en el
+            reproductor del móvil pulsa el botón de la tele y escríbelo. La tele recibe tu lista y el móvil hace de mando.
+          </p>
+          {tv ? (
+            <div className="row-btns">
+              <span>
+                Vinculada: <strong>{tv.name}</strong> (código {tv.code})
+              </span>
+              <button
+                className="btn small ghost"
+                onClick={() => {
+                  forgetTv()
+                  setTv(null)
+                }}
+              >
+                Olvidar
+              </button>
+            </div>
+          ) : (
+            <p className="muted small">Ninguna tele vinculada todavía.</p>
+          )}
+          <button className="btn ghost" onClick={() => go({ name: 'receiver' })}>
+            <Icon name="tv" size={18} /> Usar este dispositivo como tele
+          </button>
+        </>
+      )}
     </section>
   )
 }

@@ -8,6 +8,7 @@ import { MovieDetail, SeriesDetail } from './pages/Detail'
 import { Home } from './pages/Home'
 import { Search } from './pages/Search'
 import { Guide } from './pages/Guide'
+import { Receiver } from './pages/Receiver'
 import { ReminderToast } from './components/Reminders'
 import { PlaylistForm, Settings } from './pages/Settings'
 import { go, useRoute, type Route } from './router'
@@ -89,6 +90,7 @@ export default function App() {
     if (isTab(route.name) && !mounted.has(route.name)) setMounted(new Set(mounted).add(route.name))
   }, [route.name, mounted])
 
+  if (route.name === 'receiver') return <Receiver />
   if (!hasPlaylists || !playlist) return <PlaylistForm first />
   if (route.name === 'playlist') return <PlaylistForm id={route.id} />
 

@@ -2,7 +2,7 @@ import Hls from 'hls.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, cleanTitle, formatTime, type EpgEntry, type Item } from '../api'
 import { useApp, type ChannelRef, type PlayRequest } from '../ctx'
-import { store, useStore } from '../store'
+import { store, useStore, type Playlist } from '../store'
 import { Icon } from './Icon'
 import { SeekBar } from './SeekBar'
 import { ChannelRow, channelKey } from './Cards'
@@ -23,6 +23,7 @@ import {
 import { hlsKnown, hlsUrlFor, probeHls } from '../hlsBridge'
 import { cachedCheck, checkLive, problemText, rememberCheck } from '../liveCheck'
 import { castLoad, castSeek, castStop, castToggle, initCast, onCast, requestCast, type CastState } from '../cast'
+import { forgetTv, isReceiver, linkedTv, pairTv, REMOTE_EVENT, sendTv, slimRequest, STATUS_EVENT, tvLinkAvailable, tvState, type LinkedTv, type TvMsg, type TvStatus } from '../tvlink'
 
 /** direct: el navegador abre el fichero · compat: remux en el servidor · mse: remux .mkv en el propio navegador */
 type Mode = 'direct' | 'compat' | 'mse'
@@ -48,6 +49,10 @@ function directPlayable(ext: string) {
   if (e === 'webm' || e === 'mkv') return !isIOS // Chrome/Android sí, Safari no
   return false
 }
+
+/** se está enviando a la tele (sobrevive al cambiar de episodio o canal) */
+let tvSending = false
+let tvLeftAt = 0
 
 export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: () => void; onNext: (r: PlayRequest) => void }) {
   const { pid, playlist, ffmpeg } = useApp()
@@ -132,10 +137,29 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const { title } = cleanTitle(req.title)
 
   // ---------- Chromecast ----------
-  const [cast, setCast] = useState<CastState | null>(null)
+  const [gcast, setCast] = useState<CastState | null>(null)
   const [castReady, setCastReady] = useState(false)
+  // ---------- enviar a una tele con CarlaTV (Android TV...) ----------
+  const [tvAvail, setTvAvail] = useState(false)
+  const [tv, setTv] = useState<LinkedTv | null>(() => linkedTv())
+  const [tvOn, setTvOn] = useState(false)
+  const [tvSt, setTvSt] = useState<TvStatus | null>(null)
+  const [tvAsk, setTvAsk] = useState(false)
+  const tvName = tv?.name ?? 'la tele'
+  const cast: CastState | null = tvOn
+    ? {
+        available: true,
+        connected: true,
+        device: tvName,
+        playing: !!tvSt && !tvSt.paused,
+        // la tele informa cada 2 s: estimamos dónde va ahora
+        time: tvSt ? tvSt.pos + (tvSt.paused || !tvSt.at ? 0 : Math.max(0, Math.min(5, Date.now() / 1000 - tvSt.at))) : 0,
+        duration: tvSt?.dur ?? 0,
+      }
+    : gcast
   const casting = !!cast?.connected
   const castTime = useRef(0)
+  const tvTime = useRef(0)
   const wasCasting = useRef(false)
   useEffect(() => {
     let off = () => {}
@@ -149,6 +173,93 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     })
     return () => off()
   }, [])
+  useEffect(() => {
+    if (!isReceiver) tvLinkAvailable().then(setTvAvail)
+  }, [])
+  /** manda lo que se ve a la tele y deja de reproducirlo aquí (libera la conexión) */
+  const toTv = async (t: LinkedTv) => {
+    setTvAsk(false)
+    const at = localPos.current
+    tvTime.current = at
+    try {
+      await sendTv(t.code, { type: 'play', req: slimRequest(req, live ? undefined : at) })
+      setTvSt(null)
+      setTvOn(true)
+      tvSending = true
+      setNotice(null)
+    } catch (e) {
+      if ((e as { status?: number }).status === 404) {
+        forgetTv()
+        setTv(null)
+        setTvAsk(true)
+        setNotice('Esa tele ya no está vinculada: escribe el código que muestra ahora.')
+      } else setNotice((e as Error).message)
+    }
+  }
+  const tvCmd = (m: TvMsg) => tv && void sendTv(tv.code, m).catch(() => {})
+  const rToggle = () => {
+    if (!tvOn) return castToggle()
+    // orden explícita (no «alternar»): dos toques rápidos no se anulan entre sí
+    const pause = !!tvSt && !tvSt.paused
+    setTvSt((st) => (st ? { ...st, paused: pause } : st))
+    tvSeekAt.current = Date.now()
+    tvCmd({ type: 'cmd', cmd: pause ? 'pause' : 'play' })
+  }
+  const rSeek = (t: number) => {
+    if (!tvOn) return castSeek(t)
+    setTvSt((st) => (st ? { ...st, pos: t, at: Date.now() / 1000 } : st))
+    tvSeekAt.current = Date.now()
+    tvCmd({ type: 'cmd', cmd: 'seek', t })
+  }
+  const rStop = () => {
+    if (!tvOn) return castStop()
+    tvCmd({ type: 'cmd', cmd: 'stop' })
+    // posición estimada de la tele ahora mismo
+    if (cast && cast.time > 0) tvTime.current = cast.time
+    tvSending = false
+    setTvOn(false)
+    // seguimos aquí donde iba la tele
+    if (!live && tvTime.current > 0) setStartAt(tvTime.current)
+  }
+  const tvSeekAt = useRef(0)
+  // estado de la tele mientras se le envía (para el mando)
+  useEffect(() => {
+    if (!tvOn || !tv) return
+    let off = false
+    const tick = () =>
+      tvState(tv.code)
+        .then((r) => {
+          if (off || !r.status || r.status.key !== `${req.kind}:${req.id}`) return
+          // justo después de una orden, la tele aún informa del estado anterior
+          if (Date.now() - tvSeekAt.current < 3000) return
+          setTvSt({ ...r.status, at: Date.now() / 1000 })
+          if (r.status.pos > 0) tvTime.current = r.status.pos
+        })
+        .catch(() => {})
+    tick()
+    const iv = window.setInterval(tick, 2000)
+    return () => {
+      off = true
+      window.clearInterval(iv)
+    }
+  }, [tvOn, tv, req.kind, req.id])
+  // al pasar de episodio o de canal mientras se envía, lo nuevo va también a la tele
+  useEffect(() => {
+    if (tvSending && tv && Date.now() - tvLeftAt < 2000) toTv(tv)
+    return () => {
+      tvLeftAt = Date.now()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  /** en la tele: si el navegador no deja empezar con sonido, empezamos en silencio */
+  const tvAutoplay = (v: HTMLVideoElement, e: unknown) => {
+    if (!isReceiver || (e as Error)?.name !== 'NotAllowedError' || v.muted) return false
+    v.muted = true
+    v.play().catch(() => {})
+    setNotice('Pulsa OK en el mando para activar el sonido')
+    return true
+  }
+
   // ---------- AirPlay (Safari) ----------
   const airplaySupported = 'WebKitPlaybackTargetAvailabilityEvent' in window
   /** dirección del .mkv que se reproduce (para su versión HLS en AirPlay) */
@@ -351,7 +462,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           v.addEventListener('loadedmetadata', onMeta)
         }
       }
-      v.play().catch(() => {
+      v.play().catch((e) => {
+        if (tvAutoplay(v, e)) return
         /* el usuario tendrá que pulsar play (política de autoplay) */
         setWaiting(false)
       })
@@ -363,8 +475,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       // al cambiar de canal el proveedor tarda en soltar el anterior (1 conexión):
       // mientras no haya arrancado, reintentamos cada 3 s en silencio hasta ~90 s
       const since = Date.now() - zapStart.current
-      if (live && !progress.current.played && since < 90000) {
-        setNotice(`Conectando con el canal… el proveedor está cerrando el anterior (${Math.round(since / 1000)} s)`)
+      if ((live || isReceiver) && !progress.current.played && since < 90000) {
+        setNotice(`${live ? 'Conectando con el canal' : 'Abriendo'}… el proveedor está cerrando la conexión anterior (${Math.round(since / 1000)} s)`)
         setWaiting(true)
         window.setTimeout(() => !cancelled && recover('zap', false), 3000)
         return
@@ -528,7 +640,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           },
         })
         mkv.start(startAt)
-        v.play().catch(() => setWaiting(false))
+        v.play().catch((e) => !tvAutoplay(v, e) && setWaiting(false))
       }
       // la versión para AirPlay tiene que estar desde el principio: sin ella
       // Safari solo envía el sonido al Apple TV
@@ -611,7 +723,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       if (v.paused) return (p.at = Date.now())
       if (v.currentTime !== p.t) {
         if (p.t >= 0 && v.currentTime > p.t) {
-          if (!p.played) setNotice((n) => (n?.startsWith('Conectando con el canal') ? null : n))
+          if (!p.played) setNotice((n) => (n && /^(Conectando con el canal|Abriendo)…/.test(n) ? null : n))
           p.played = true
         }
         p.t = v.currentTime
@@ -726,7 +838,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   }, [poke])
 
   const toggle = () => {
-    if (casting) return void castToggle()
+    if (casting) return void rToggle()
     const v = video.current
     if (!v) return
     if (v.paused) v.play().catch(() => {})
@@ -736,7 +848,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
 
   const seekTo = (target: number) => {
     if (casting) {
-      if (!live) castSeek(Math.max(0, duration ? Math.min(target, duration - 1) : target))
+      if (!live) rSeek(Math.max(0, duration ? Math.min(target, duration - 1) : target))
       return
     }
     const v = video.current
@@ -806,6 +918,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     castExt === 'm3u8' ? 'application/x-mpegurl' : castExt === 'mkv' ? 'video/x-matroska' : castExt === 'webm' ? 'video/webm' : 'video/mp4'
 
   useEffect(() => {
+    if (tvOn) return
     if (casting) {
       wasCasting.current = true
       castTime.current = localPos.current
@@ -908,7 +1021,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     const check = () => {
       if (Date.now() < sleep.at) return
       setSleep(null)
-      if (casting) castToggle()
+      if (casting) rToggle()
       else video.current?.pause()
       setNotice('El temporizador ha pausado la reproducción.')
     }
@@ -1135,6 +1248,51 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   }, [playing])
 
   const shownDuration = (casting && cast?.duration) || duration || (video.current && isFinite(video.current.duration) ? offset + video.current.duration : 0)
+  // ---------- en la tele: órdenes del mando y estado para el móvil ----------
+  const rxRef = useRef({ toggle, seekTo, st: null as TvStatus | null })
+  rxRef.current = {
+    toggle,
+    seekTo,
+    st: { key: `${req.kind}:${req.id}`, title, pos: position, dur: shownDuration, paused: !!video.current?.paused, waiting, error },
+  }
+  useEffect(() => {
+    if (!isReceiver) return
+    const unmute = () => {
+      const v = video.current
+      if (v?.muted) {
+        v.muted = false
+        setNotice((n) => (n?.startsWith('Pulsa OK') ? null : n))
+        return true
+      }
+      return false
+    }
+    const on = (e: Event) => {
+      const m = (e as CustomEvent<TvMsg>).detail
+      if (m.type !== 'cmd') return
+      const v = video.current
+      if (m.cmd === 'toggle') unmute() || rxRef.current.toggle()
+      else if (m.cmd === 'play') {
+        unmute()
+        v?.play().catch(() => {})
+      }
+      else if (m.cmd === 'pause') v?.pause()
+      else if (m.cmd === 'seek' && typeof m.t === 'number') rxRef.current.seekTo(m.t)
+    }
+    const key = (e: KeyboardEvent) => {
+      if ((e.key === 'Enter' || e.key === 'MediaPlayPause') && unmute()) e.preventDefault()
+    }
+    const emit = () => window.dispatchEvent(new CustomEvent(STATUS_EVENT, { detail: rxRef.current.st }))
+    window.addEventListener(REMOTE_EVENT, on)
+    window.addEventListener('keydown', key, true)
+    emit()
+    const iv = window.setInterval(emit, 2000)
+    return () => {
+      window.removeEventListener(REMOTE_EVENT, on)
+      window.removeEventListener('keydown', key, true)
+      window.clearInterval(iv)
+    }
+  }, [])
+
 
   return (
     <div
@@ -1227,11 +1385,21 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           <strong>Reproduciendo por AirPlay</strong>
         </div>
       )}
+      {tvAsk && (
+        <TvPair
+          playlist={playlist}
+          onClose={() => setTvAsk(false)}
+          onPaired={(t) => {
+            setTv(t)
+            toTv(t)
+          }}
+        />
+      )}
       {casting && (
         <div className="cast-banner">
           <Icon name="cast" size={40} />
           <strong>Reproduciendo en {cast?.device ?? 'el televisor'}</strong>
-          <button className="btn small" onClick={castStop}>
+          <button className="btn small" onClick={rStop}>
             Dejar de enviar
           </button>
         </div>
@@ -1477,7 +1645,16 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
               <Icon name="airplay" />
             </button>
           )}
-          {castReady && (cast?.available || casting) && (
+          {(tvAvail || tvOn) && !isReceiver && !gcast?.connected && (
+            <button
+              className={`icon-btn glass ${tvOn ? 'accent' : ''}`}
+              onClick={() => (tvOn ? rStop() : tv ? toTv(tv) : setTvAsk(true))}
+              aria-label={tvOn ? 'Dejar de enviar a la tele' : 'Enviar a la tele'}
+            >
+              <Icon name="tv" />
+            </button>
+          )}
+          {castReady && !tvOn && (gcast?.available || gcast?.connected) && (
             <button
               className={`icon-btn glass ${casting ? 'accent' : ''}`}
               onClick={() => (casting ? castStop() : requestCast())}
@@ -1770,6 +1947,61 @@ function ChannelList({
       {channels.map((c, i) => (
         <ChannelRow key={c.id} channel={c} num={i + 1} on={c.id === current} onClick={() => onPick(c)} />
       ))}
+    </div>
+  )
+}
+
+/** Vincular una tele con el código que muestra en pantalla. */
+function TvPair({ playlist, onClose, onPaired }: { playlist: Playlist; onClose: () => void; onPaired: (t: LinkedTv) => void }) {
+  const [code, setCode] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const link = new URL('#/receptor', location.href).href.replace(/^https?:\/\//, '')
+  return (
+    <div className="tv-pair" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <form
+        className="tv-pair-card"
+        onSubmit={async (e) => {
+          e.preventDefault()
+          setBusy(true)
+          setErr(null)
+          try {
+            onPaired(await pairTv(code, playlist))
+          } catch (x) {
+            setErr((x as Error).message)
+          } finally {
+            setBusy(false)
+          }
+        }}
+      >
+        <Icon name="tv" size={34} />
+        <h3>Enviar a la tele</h3>
+        <ol>
+          <li>
+            En la tele (Android TV, Google TV o Fire TV), abre el navegador y entra en <strong>{link}</strong>
+          </li>
+          <li>Escribe aquí el código de 6 cifras que aparece en la tele.</li>
+        </ol>
+        <input
+          inputMode="numeric"
+          autoComplete="off"
+          maxLength={7}
+          placeholder="000000"
+          value={code}
+          onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+          autoFocus
+        />
+        {err && <p className="form-error">{err}</p>}
+        <p className="muted small">La tele recibirá tu lista una sola vez y se quedará vinculada.</p>
+        <div className="row-btns">
+          <button type="button" className="btn ghost" onClick={onClose}>
+            Cancelar
+          </button>
+          <button className="btn primary" disabled={code.length !== 6 || busy}>
+            {busy ? 'Vinculando…' : 'Vincular y enviar'}
+          </button>
+        </div>
+      </form>
     </div>
   )
 }
