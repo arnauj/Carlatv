@@ -112,9 +112,9 @@
       play(m.req);
     } else if (m.type === 'cmd') {
       if (m.cmd === 'stop') stop();
-      else if (m.cmd === 'play') video.play();
+      else if (m.cmd === 'play') { if (!resumeIfReleased()) video.play(); }
       else if (m.cmd === 'pause') video.pause();
-      else if (m.cmd === 'toggle') { if (video.paused) video.play(); else video.pause(); }
+      else if (m.cmd === 'toggle') { if (resumeIfReleased()) return; if (video.paused) video.play(); else video.pause(); }
       else if (m.cmd === 'seek' && typeof m.t === 'number') { try { video.currentTime = m.t; } catch (e) {} osd(); }
     }
   }
@@ -122,7 +122,7 @@
   function play(r) {
     if (!r.src) { msg('Actualiza CarlaTV en el móvil para enviar a esta tele.', 8000); return; }
     current = { key: r.kind + ':' + r.id, title: r.title, src: r.src, alt: r.alt, resume: r.resume || 0 };
-    triedAlt = false;
+    triedAlt = false; released = false; pausedAt = 0;
     $('idle').style.display = 'none';
     video.style.display = 'block';
     msg('Cargando ' + r.title + '…');
@@ -150,11 +150,29 @@
   });
   video.addEventListener('playing', function () { msg(''); osd(); });
   video.addEventListener('error', function () {
-    if (!current) return;
+    if (!current || released || !video.getAttribute('src')) return;
     if (current.alt && !triedAlt) { triedAlt = true; return load(current.alt); }
+    release();
     msg('Esta tele no puede reproducir este vídeo. Prueba con otro canal o película.<br/><small>(o el proveedor aún está cerrando la conexión anterior: vuelve a enviarlo en un minuto)</small>');
   });
   video.addEventListener('ended', function () { stop(); });
+
+  // la cuenta solo admite 1 conexión: si el vídeo se queda en pausa mucho rato
+  // o falla, soltamos la descarga (y al seguir se vuelve a pedir en el mismo punto)
+  var released = false, pausedAt = 0;
+  function release() {
+    if (!current || released) return;
+    current.resume = video.currentTime || current.resume;
+    released = true;
+    try { video.pause(); video.removeAttribute('src'); video.load(); } catch (e) {}
+  }
+  function resumeIfReleased() {
+    if (!current || !released) return false;
+    released = false; msg('Cargando…'); load(current.src); return true;
+  }
+  video.addEventListener('pause', function () { pausedAt = new Date().getTime(); });
+  video.addEventListener('play', function () { pausedAt = 0; });
+  setInterval(function () { if (current && !released && pausedAt && new Date().getTime() - pausedAt > 3 * 60000) release(); }, 15000);
 
   var osdTimer = null;
   function osd() {
@@ -173,8 +191,9 @@
     if (!room) return;
     var d = video.duration;
     req('POST', 'a=status&c=' + room.code + '&k=' + room.token, current ? {
-      key: current.key, title: current.title, pos: video.currentTime || 0, dur: isFinite(d) ? d : 0,
-      paused: !!video.paused, waiting: video.readyState < 3, error: null
+      key: current.key, title: current.title, dur: isFinite(d) ? d : 0,
+      pos: released ? current.resume : (video.currentTime || 0),
+      paused: released || !!video.paused, waiting: !released && video.readyState < 3, error: null
     } : { key: null, pos: 0, dur: 0, paused: true, waiting: false }, function () {});
   }
   setInterval(function () { if (current) send(); }, 2000);
@@ -183,7 +202,7 @@
   document.addEventListener('keydown', function (e) {
     if (!current) return;
     var k = e.keyCode;
-    if (k === 13 || k === 415 || k === 19 || k === 179) { if (video.paused) video.play(); else video.pause(); osd(); }
+    if (k === 13 || k === 415 || k === 19 || k === 179) { if (!resumeIfReleased()) { if (video.paused) video.play(); else video.pause(); } osd(); }
     else if (k === 39 || k === 417) { video.currentTime = video.currentTime + 10; osd(); }
     else if (k === 37 || k === 412) { video.currentTime = Math.max(0, video.currentTime - 10); osd(); }
     else if (k === 413) stop();

@@ -52,9 +52,14 @@ function directPlayable(ext: string) {
 
 /** se está enviando a la tele (sobrevive al cambiar de episodio o canal) */
 let tvSending = false
-let tvLeftAt = 0
+let tvHandoff = 0
 
 export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: () => void; onNext: (r: PlayRequest) => void }) {
+  /** pasar a otro episodio o canal (si se está enviando a la tele, lo nuevo también va allí) */
+  const next = (r: PlayRequest) => {
+    tvHandoff = Date.now()
+    onNext(r)
+  }
   const { pid, playlist, ffmpeg } = useApp()
   const forceCompat = useStore((s) => s.settings.forceCompat)
   const audioLang = useStore((s) => s.settings.audioLang)
@@ -116,6 +121,12 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   }
   /** aviso si el proveedor dice que la conexión está ocupada */
   const [busyMsg, setBusyMsg] = useState<string | null>(null)
+  /** la tele vinculada tiene algo abierto (y con ello la única conexión) */
+  /** el proveedor dice que la conexión está ocupada (se reintenta más tiempo) */
+  const busyRef = useRef(false)
+  /** reintentando en silencio mientras el proveedor suelta la conexión */
+  const [retrying, setRetrying] = useState(false)
+  const [busyTv, setBusyTv] = useState<{ code: string; name: string; title?: string } | null>(null)
   /** doble toque: ±10 s acumulados */
   const [ripple, setRipple] = useState<{ side: 'l' | 'r'; secs: number; n: number } | null>(null)
   const tapRef = useRef<{ t: number; side: 'l' | 'r' | null; timer: number; secs: number; base: number } | null>(null)
@@ -250,10 +261,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   }, [tvOn, tv, req.kind, req.id])
   // al pasar de episodio o de canal mientras se envía, lo nuevo va también a la tele
   useEffect(() => {
-    if (tvSending && tv && Date.now() - tvLeftAt < 2000) toTv(tv)
-    return () => {
-      tvLeftAt = Date.now()
-    }
+    if (tvSending && tv && Date.now() - tvHandoff < 3000) toTv(tv)
+    else tvSending = false
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   /** en la tele: si el navegador no deja empezar con sonido, empezamos en silencio */
@@ -480,9 +489,10 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       // al cambiar de canal el proveedor tarda en soltar el anterior (1 conexión):
       // mientras no haya arrancado, reintentamos cada 3 s en silencio hasta ~90 s
       const since = Date.now() - zapStart.current
-      if ((live || isReceiver) && !progress.current.played && since < 90000) {
+      if ((live || isReceiver || busyRef.current) && !progress.current.played && since < (busyRef.current ? 180000 : 90000)) {
         setNotice(`${live ? 'Conectando con el canal' : 'Abriendo'}… el proveedor está cerrando la conexión anterior (${Math.round(since / 1000)} s)`)
         setWaiting(true)
+        setRetrying(true)
         window.setTimeout(() => !cancelled && recover('zap', false), 3000)
         return
       }
@@ -728,7 +738,10 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       if (v.paused) return (p.at = Date.now())
       if (v.currentTime !== p.t) {
         if (p.t >= 0 && v.currentTime > p.t) {
-          if (!p.played) setNotice((n) => (n && /^(Conectando con el canal|Abriendo)…/.test(n) ? null : n))
+          if (!p.played) {
+            setNotice((n) => (n && /^(Conectando con el canal|Abriendo)…/.test(n) ? null : n))
+            setRetrying(false)
+          }
           p.played = true
         }
         p.t = v.currentTime
@@ -941,10 +954,10 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   // ---------- siguiente episodio: cuenta atrás ----------
   useEffect(() => {
     if (nextIn === null || !req.next) return
-    if (nextIn <= 0) return onNext(req.next)
+    if (nextIn <= 0) return next(req.next)
     const t = window.setTimeout(() => setNextIn((n) => (n === null ? null : n - 1)), 1000)
     return () => clearTimeout(t)
-  }, [nextIn, req.next, onNext])
+  }, [nextIn, req.next])
 
   const chooseAudio = (o: TrackOpt) => {
     if (o.id === tracks.audio) return
@@ -986,12 +999,12 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       set('seekforward', (d) => actions.current.seekTo(actions.current.position + (d.seekOffset ?? 10)))
       set('seekto', (d) => d.seekTime !== undefined && actions.current.seekTo(d.seekTime))
     }
-    set('nexttrack', req.next ? () => onNext(req.next!) : null)
+    set('nexttrack', req.next ? () => next(req.next!) : null)
     return () => {
       for (const a of ['play', 'pause', 'seekbackward', 'seekforward', 'seekto', 'nexttrack'] as MediaSessionAction[]) set(a, null)
       ms.metadata = null
     }
-  }, [req, title, live, onNext])
+  }, [req, title, live])
 
   const now = Date.now() / 1000
   const current = epg.find((e) => e.start && e.end && e.start <= now && e.end > now)
@@ -1037,15 +1050,35 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   }, [sleep, casting])
 
   // ¿la conexión está ocupada? Si tarda en arrancar, lo preguntamos al proveedor
+  const stuckRef = useRef(false)
+  stuckRef.current = (waiting || retrying) && !error && !casting
   useEffect(() => {
-    setBusyMsg(null)
-    if (!waiting || error || casting) return
+    if ((!waiting && !retrying) || error || casting) {
+      setBusyMsg(null)
+      setBusyTv(null)
+    }
+  }, [waiting, retrying, error, casting])
+  useEffect(() => {
     let off = false
-    const t = setTimeout(() => {
+    let since = 0
+    let last = 0
+    const check = () => {
+      // los reintentos hacen parpadear «cargando»: contamos el tiempo atascado aquí
+      if (!stuckRef.current || progress.current.played) return void (since = 0)
+      if (!since) since = Date.now()
+      if (Date.now() - since < 6000 || Date.now() - last < 15000) return
+      last = Date.now()
       api
         .account(pid)
         .then((a) => {
           if (off || !a.max_connections || a.active_cons === null || a.active_cons < a.max_connections) return
+          busyRef.current = true
+          // ¿es la tele vinculada la que tiene la conexión?
+          const t = linkedTv()
+          if (t)
+            tvState(t.code)
+              .then((r) => !off && r.online && r.status?.key && setBusyTv({ code: t.code, name: r.name, title: r.status.title }))
+              .catch(() => {})
           if (live && Date.now() - zapStart.current < 90000)
             return setBusyMsg('El proveedor todavía cuenta el canal anterior como abierto (solo permite 1 conexión). Se reintenta solo en cuanto lo libere.')
           setBusyMsg(
@@ -1053,12 +1086,14 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           )
         })
         .catch(() => {})
-    }, 7000)
+    }
+    const iv = setInterval(check, 3500)
     return () => {
       off = true
-      clearTimeout(t)
+      clearInterval(iv)
     }
-  }, [waiting, error, casting, pid, attempt])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pid, req.id])
 
   /** otras versiones de la película (cuando esta suena en silencio) */
   const [versions, setVersions] = useState<Item[]>([])
@@ -1088,8 +1123,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     channels: req.channels,
     archiveDays,
   })
-  const watchProgram = (p: { start: number; end: number; title: string }) => onNext({ ...channelReq(), catchup: p })
-  const backToLive = () => onNext(channelReq())
+  const watchProgram = (p: { start: number; end: number; title: string }) => next({ ...channelReq(), catchup: p })
+  const backToLive = () => next(channelReq())
 
   // ---------- saltar la intro (se recuerda por serie) ----------
   const seriesId = req.kind === 'series' ? req.series?.id : undefined
@@ -1129,7 +1164,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const chIdx = channels.findIndex((c) => c.id === req.id)
   const [chList, setChList] = useState(false)
   const zap = (c: { id: number; name: string; icon: string | null }) =>
-    onNext({ kind: 'live', id: c.id, ext: 'm3u8', title: c.name, icon: c.icon, channels: req.channels, archiveDays: (c as ChannelRef).archive })
+    next({ kind: 'live', id: c.id, ext: 'm3u8', title: c.name, icon: c.icon, channels: req.channels, archiveDays: (c as ChannelRef).archive })
   const zapBy = (d: number) => {
     if (channels.length < 2) return
     const i = chIdx < 0 ? 0 : (chIdx + d + channels.length) % channels.length
@@ -1372,9 +1407,30 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           <span>Reanudando en {formatTime(resuming)}…</span>
         </div>
       ) : (
-        waiting && !error && !casting && <div className="player-spinner" />
+        (waiting || retrying) && !error && !casting && <div className="player-spinner" />
       )}
-      {waiting && !error && !casting && busyMsg && <div className="player-busy">{busyMsg}</div>}
+      {(waiting || retrying) && !error && !casting && (busyTv || busyMsg) && (
+        <div className="player-busy">
+          {busyTv ? (
+            <>
+              La tele «{busyTv.name}» tiene abierto {busyTv.title ? `«${busyTv.title}»` : 'un vídeo'} y ocupa tu única conexión.
+              <button
+                className="btn small primary"
+                style={{ marginTop: 10 }}
+                onClick={() => {
+                  sendTv(busyTv.code, { type: 'cmd', cmd: 'stop' }).catch(() => {})
+                  setBusyTv(null)
+                  setBusyMsg('Parada la tele. El proveedor tarda un poco en soltar la conexión: se reintenta solo.')
+                }}
+              >
+                Parar la tele
+              </button>
+            </>
+          ) : (
+            busyMsg
+          )}
+        </div>
+      )}
       {ripple && (
         <div key={ripple.n} className={`tap-ripple ${ripple.side}`}>
           <Icon name={ripple.side === 'r' ? 'forward' : 'rewind'} size={28} />
@@ -1431,7 +1487,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
                   key={v.id}
                   className="chip small"
                   onClick={() =>
-                    onNext({ ...req, id: v.id, ext: v.ext || 'mkv', title: v.name, resume: localPos.current > 5 ? localPos.current : undefined })
+                    next({ ...req, id: v.id, ext: v.ext || 'mkv', title: v.name, resume: localPos.current > 5 ? localPos.current : undefined })
                   }
                 >
                   {cleanTitle(v.name).tag ?? 'Otra'}
@@ -1637,7 +1693,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
             </button>
           )}
           {req.next && (
-            <button className="btn small" onClick={() => onNext(req.next!)}>
+            <button className="btn small" onClick={() => next(req.next!)}>
               <Icon name="next" size={16} fill /> Siguiente
             </button>
           )}
@@ -1687,7 +1743,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
             <strong>{req.next.subtitle ?? cleanTitle(req.next.title).title}</strong>
           </div>
           <div className="row-buttons">
-            <button className="btn primary" onClick={() => onNext(req.next!)}>
+            <button className="btn primary" onClick={() => next(req.next!)}>
               <Icon name="play" size={16} fill /> {nextIn !== null ? `Ver ahora (${nextIn})` : 'Ver ahora'}
             </button>
             {nextIn !== null ? (
