@@ -36,7 +36,7 @@ export function tvLinkAvailable(): Promise<boolean> {
 // ---------- mensajes ----------
 export type TvMsg =
   | { type: 'pair'; playlist: Pick<Playlist, 'name' | 'url' | 'username' | 'password'> }
-  | { type: 'play'; req: PlayRequest }
+  | { type: 'play'; req: PlayRequest & { src?: string | null; alt?: string } }
   | { type: 'cmd'; cmd: 'toggle' | 'play' | 'pause' | 'seek' | 'stop'; t?: number }
 
 export interface TvStatus {

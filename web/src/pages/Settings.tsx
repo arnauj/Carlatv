@@ -566,6 +566,9 @@ function TvSection() {
             Para ver en una tele Android TV, Google TV o Fire TV: abre en su navegador <strong>{location.host}/#/receptor</strong>. Saldrá un código; en el
             reproductor del móvil pulsa el botón de la tele y escríbelo. La tele recibe tu lista y el móvil hace de mando.
           </p>
+          <p className="muted small">
+            En otras Smart TV (Philips, Samsung, LG…) usa <strong>{location.host}/tv.html</strong>: usa el reproductor de la propia tele.
+          </p>
           {tv ? (
             <div className="row-btns">
               <span>

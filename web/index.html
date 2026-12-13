@@ -15,6 +15,21 @@
   </head>
   <body>
     <div id="root"></div>
+    <!-- navegadores antiguos (Smart TV): la app no funciona en ellos; la tele usa el receptor sencillo -->
+    <script>
+      ;(function () {
+        var modern = true
+        try {
+          new Function('var a = {}; return a?.b ?? 1')
+          if (!('noModule' in document.createElement('script'))) modern = false
+        } catch (e) {
+          modern = false
+        }
+        if (modern) return
+        if (/^#\/receptor/.test(location.hash) || /SMART-?TV|SmartTV|NetCast|Web0S|Tizen|Opera TV|OMI\/|HbbTV|Philips|Android/i.test(navigator.userAgent)) location.replace('tv.html')
+        else document.getElementById('root').innerHTML = '<p style="color:#fff;font:20px sans-serif;text-align:center;margin-top:30vh">Este navegador es demasiado antiguo para CarlaTV. En una tele, abre tv.html</p>'
+      })()
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

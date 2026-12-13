@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CarlaTV · Tele</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0b0f; color: #fff; font-family: Arial, Helvetica, sans-serif; overflow: hidden; }
+  #idle { position: absolute; left: 0; top: 0; right: 0; bottom: 0; text-align: center; padding-top: 7%;
+    background: #0b0b0f; background: radial-gradient(ellipse at 30% 0%, #3a0d14, #0b0b0f 60%); }
+  .logo { font-size: 64px; font-weight: bold; }
+  .logo span { color: #e50914; }
+  .label { font-size: 28px; color: #a1a1aa; margin-top: 30px; }
+  #code { font-size: 110px; font-weight: bold; letter-spacing: 24px; margin: 16px 0 10px; }
+  .steps { font-size: 26px; line-height: 1.6; color: #ddd; display: inline-block; text-align: left; margin-top: 10px; }
+  #status { font-size: 24px; color: #a1a1aa; margin-top: 30px; }
+  #video { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: #000; display: none; }
+  #osd { position: absolute; left: 4%; right: 4%; bottom: 5%; font-size: 30px; display: none;
+    background: rgba(0,0,0,.65); padding: 18px 24px; border-radius: 14px; }
+  #osd .bar { height: 8px; background: #444; border-radius: 4px; margin-top: 12px; }
+  #osd .fill { height: 8px; background: #e50914; border-radius: 4px; width: 0; }
+  #msg { position: absolute; left: 10%; right: 10%; top: 40%; text-align: center; font-size: 30px; display: none;
+    background: rgba(0,0,0,.75); padding: 24px; border-radius: 14px; }
+</style>
+</head>
+<body>
+<div id="idle">
+  <div class="logo">Carla<span>TV</span></div>
+  <div class="label">Código para vincular</div>
+  <div id="code">······</div>
+  <div class="steps">
+    1. En el iPhone, abre CarlaTV y pon lo que quieras ver.<br />
+    2. Pulsa el botón de la tele del reproductor y escribe este código.<br />
+    3. El vídeo se verá aquí y el móvil hará de mando.
+  </div>
+  <div id="status">Conectando…</div>
+</div>
+<video id="video" autoplay></video>
+<div id="osd"><span id="osdTitle"></span> &nbsp; <span id="osdTime"></span><div class="bar"><div class="fill" id="osdFill"></div></div></div>
+<div id="msg"></div>
+<script>
+// Receptor sencillo para cualquier Smart TV (también navegadores antiguos: ES5).
+// Usa el reproductor de la propia tele, que suele abrir .mkv, HLS y TS.
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var video = $('video');
+  var store = {
+    get: function (k) { try { return JSON.parse(window.localStorage.getItem(k)); } catch (e) { return null; } },
+    set: function (k, v) { try { window.localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  };
+  var room = store.get('carlatv:tvroom');
+  var after = 0;
+  var current = null; // {key, title, src, alt}
+  var triedAlt = false;
+
+  function req(method, q, body, cb) {
+    var x = new XMLHttpRequest();
+    x.open(method, 'sala.php?' + q + '&_=' + new Date().getTime(), true);
+    x.timeout = 40000;
+    x.onreadystatechange = function () {
+      if (x.readyState !== 4) return;
+      var j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) {}
+      cb(x.status, j || {});
+    };
+    if (body !== null) { x.setRequestHeader('Content-Type', 'text/plain'); x.send(JSON.stringify(body)); } else x.send();
+  }
+
+  function status(t) { $('status').innerHTML = t; }
+  function msg(t, ms) {
+    $('msg').innerHTML = t; $('msg').style.display = t ? 'block' : 'none';
+    if (ms) setTimeout(function () { if ($('msg').innerHTML === t) msg(''); }, ms);
+  }
+  function fmt(s) {
+    s = Math.max(0, Math.floor(s || 0));
+    var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
+    return (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (x < 10 ? '0' : '') + x;
+  }
+
+  function newRoom() {
+    status('Conectando…');
+    req('POST', 'a=new', { name: 'Smart TV' }, function (code, j) {
+      if (code === 200 && j.code) { room = j; store.set('carlatv:tvroom', room); after = 0; show(); poll(); }
+      else { status('Sin conexión con CarlaTV. Reintentando…'); setTimeout(newRoom, 5000); }
+    });
+  }
+  function show() {
+    $('code').innerHTML = room.code;
+    var pl = store.get('carlatv:tvlist');
+    status(pl ? 'Lista «' + pl.name + '» lista. Esperando al móvil…' : 'Esperando al móvil…');
+  }
+
+  function poll() {
+    req('GET', 'a=poll&c=' + room.code + '&k=' + room.token + '&after=' + after, null, function (code, j) {
+      if (code === 404) { room = null; return newRoom(); }
+      if (code !== 200) { status('Sin conexión con CarlaTV. Reintentando…'); return setTimeout(poll, 4000); }
+      var first = after === 0, now = new Date().getTime() / 1000;
+      for (var i = 0; i < (j.msgs || []).length; i++) {
+        var m = j.msgs[i];
+        if (!first || m.type === 'pair' || now - (m.at || 0) < 30) handle(m);
+      }
+      if (j.last > after) after = j.last;
+      poll();
+    });
+  }
+
+  function handle(m) {
+    if (m.type === 'pair') {
+      store.set('carlatv:tvlist', m.playlist);
+      if (!current) status('Vinculado. Lista «' + m.playlist.name + '» lista. Esperando al móvil…');
+    } else if (m.type === 'play') {
+      play(m.req);
+    } else if (m.type === 'cmd') {
+      if (m.cmd === 'stop') stop();
+      else if (m.cmd === 'play') video.play();
+      else if (m.cmd === 'pause') video.pause();
+      else if (m.cmd === 'toggle') { if (video.paused) video.play(); else video.pause(); }
+      else if (m.cmd === 'seek' && typeof m.t === 'number') { try { video.currentTime = m.t; } catch (e) {} osd(); }
+    }
+  }
+
+  function play(r) {
+    if (!r.src) { msg('Actualiza CarlaTV en el móvil para enviar a esta tele.', 8000); return; }
+    current = { key: r.kind + ':' + r.id, title: r.title, src: r.src, alt: r.alt, resume: r.resume || 0 };
+    triedAlt = false;
+    $('idle').style.display = 'none';
+    video.style.display = 'block';
+    msg('Cargando ' + r.title + '…');
+    load(current.src);
+  }
+  function load(src) {
+    video.src = src;
+    if (video.load) video.load();
+    var p = video.play();
+    if (p && p['catch']) p['catch'](function () { msg('Pulsa OK en el mando para empezar'); });
+  }
+  function stop() {
+    current = null;
+    try { video.pause(); video.removeAttribute('src'); video.load(); } catch (e) {}
+    video.style.display = 'none';
+    $('osd').style.display = 'none';
+    msg('');
+    $('idle').style.display = 'block';
+    show();
+    send();
+  }
+
+  video.addEventListener('loadedmetadata', function () {
+    if (current && current.resume > 5) { try { video.currentTime = current.resume; } catch (e) {} current.resume = 0; }
+  });
+  video.addEventListener('playing', function () { msg(''); osd(); });
+  video.addEventListener('error', function () {
+    if (!current) return;
+    if (current.alt && !triedAlt) { triedAlt = true; return load(current.alt); }
+    msg('Esta tele no puede reproducir este vídeo. Prueba con otro canal o película.<br/><small>(o el proveedor aún está cerrando la conexión anterior: vuelve a enviarlo en un minuto)</small>');
+  });
+  video.addEventListener('ended', function () { stop(); });
+
+  var osdTimer = null;
+  function osd() {
+    if (!current) return;
+    $('osdTitle').innerHTML = current.title;
+    var d = video.duration;
+    $('osdTime').innerHTML = isFinite(d) && d > 0 ? fmt(video.currentTime) + ' / ' + fmt(d) : '';
+    $('osdFill').style.width = isFinite(d) && d > 0 ? Math.min(100, video.currentTime / d * 100) + '%' : '0';
+    $('osd').style.display = 'block';
+    clearTimeout(osdTimer);
+    osdTimer = setTimeout(function () { $('osd').style.display = 'none'; }, 4000);
+  }
+
+  // estado para el mando del móvil
+  function send() {
+    if (!room) return;
+    var d = video.duration;
+    req('POST', 'a=status&c=' + room.code + '&k=' + room.token, current ? {
+      key: current.key, title: current.title, pos: video.currentTime || 0, dur: isFinite(d) ? d : 0,
+      paused: !!video.paused, waiting: video.readyState < 3, error: null
+    } : { key: null, pos: 0, dur: 0, paused: true, waiting: false }, function () {});
+  }
+  setInterval(function () { if (current) send(); }, 2000);
+
+  // mando de la tele
+  document.addEventListener('keydown', function (e) {
+    if (!current) return;
+    var k = e.keyCode;
+    if (k === 13 || k === 415 || k === 19 || k === 179) { if (video.paused) video.play(); else video.pause(); osd(); }
+    else if (k === 39 || k === 417) { video.currentTime = video.currentTime + 10; osd(); }
+    else if (k === 37 || k === 412) { video.currentTime = Math.max(0, video.currentTime - 10); osd(); }
+    else if (k === 413) stop();
+    else osd();
+  });
+
+  if (room && room.code) { show(); poll(); } else newRoom();
+})();
+</script>
+</body>
+</html>

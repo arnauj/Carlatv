@@ -182,7 +182,12 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     const at = localPos.current
     tvTime.current = at
     try {
-      await sendTv(t.code, { type: 'play', req: slimRequest(req, live ? undefined : at) })
+      // dirección directa del vídeo para las teles que usan su propio reproductor (tv.html)
+      const base = playlist.url.trim().replace(/\/+$/, '').replace(/^https:/i, 'http:')
+      const path = `${base}/${req.kind}/${encodeURIComponent(playlist.username)}/${encodeURIComponent(playlist.password)}/${req.id}`
+      const mins = catchup ? Math.floor((Math.min(catchup.end, Date.now() / 1000 - 60) - catchup.start) / 60) : 0
+      const src = catchup ? (mins > 0 ? api.timeshiftUrl(pid, req.id, catchup.start, mins)?.replace(/^https:/i, 'http:') : null) : `${path}.${live ? 'm3u8' : req.ext}`
+      await sendTv(t.code, { type: 'play', req: { ...slimRequest(req, live ? undefined : at), src, alt: live && !catchup ? `${path}.ts` : undefined } })
       setTvSt(null)
       setTvOn(true)
       tvSending = true
@@ -1957,6 +1962,7 @@ function TvPair({ playlist, onClose, onPaired }: { playlist: Playlist; onClose: 
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const link = new URL('#/receptor', location.href).href.replace(/^https?:\/\//, '')
+  const tvLink = new URL('tv.html', location.href).href.replace(/^https?:\/\//, '').replace(/#.*$/, '')
   return (
     <div className="tv-pair" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <form
@@ -1978,7 +1984,9 @@ function TvPair({ playlist, onClose, onPaired }: { playlist: Playlist; onClose: 
         <h3>Enviar a la tele</h3>
         <ol>
           <li>
-            En la tele (Android TV, Google TV o Fire TV), abre el navegador y entra en <strong>{link}</strong>
+            En el navegador de la tele entra en <strong>{link}</strong>
+            <br />
+            <span className="small">Si la tele no es Android (Philips, Samsung, LG…), usa <strong>{tvLink}</strong></span>
           </li>
           <li>Escribe aquí el código de 6 cifras que aparece en la tele.</li>
         </ol>
