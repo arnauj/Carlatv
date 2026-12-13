@@ -4,7 +4,7 @@
 
 import { ClusterParser, HttpError, loadCues, openMkv, openMkvStream, rangeFetch, resolveFinal, type MkvInfo, type MkvStream, type Sample, type Track } from './demux'
 import { fragment, muxTrack, type FragSample, type MuxTrack } from './fmp4'
-import { dropHead, getHead, markRangeRefused, putHead, rangeRefused } from './cache'
+import { cachedFinal, dropHead, forgetFinal, getHead, markRangeRefused, putHead, rangeRefused } from './cache'
 
 type MS = typeof MediaSource
 const MSClass: MS | undefined =
@@ -241,6 +241,8 @@ export class MkvPlayer {
       await new Promise<void>((res) =>
         this.ms.readyState === 'open' ? res() : this.ms.addEventListener('sourceopen', () => res(), { once: true }),
       )
+      await this.reuseFinal()
+      if (this.destroyed) return
       const cached = await this.openFromCache()
       if (this.destroyed) return
       try {
@@ -249,7 +251,11 @@ export class MkvPlayer {
         } else if (rangeRefused(this.url)) {
           // ya sabemos que la dirección principal no deja pedir por partes
           throw new TypeError('range')
-        } else this.info = await openMkv(this.url)
+        } else {
+          this.info = await openMkv(this.url)
+          // a partir de aquí, directamente al servidor de vídeo (el mismo enlace)
+          if (this.url === this.origUrl) this.url = cachedFinal(this.origUrl) ?? this.url
+        }
       } catch (e) {
         // Safari manda una comprobación previa (OPTIONS) por la cabecera Range y
         // algunos proveedores la rechazan: probamos una petición normal.
@@ -364,12 +370,33 @@ export class MkvPlayer {
     return this.cues
   }
 
+  /**
+   * Reutiliza el enlace del servidor de vídeo de la vez anterior: para el
+   * proveedor es la misma conexión, así que no choca con ella aunque aún no la
+   * haya dado por cerrada (con una sola conexión permitida, eso bloqueaba).
+   */
+  private async reuseFinal() {
+    const final = cachedFinal(this.origUrl)
+    if (!final) return
+    try {
+      const r = await fetch(final, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' })
+      r.body?.cancel().catch(() => {})
+      if (r.status === 206 || r.status === 200) {
+        this.url = final
+        return
+      }
+    } catch {
+      /* caducado o rechazado */
+    }
+    forgetFinal(this.origUrl)
+  }
+
   /** Abre el vídeo con la cabecera guardada: sólo hace falta la dirección final. */
   private async openFromCache(): Promise<boolean> {
     const head = await getHead(this.origUrl)
     if (!head || this.destroyed) return false
     try {
-      const final = await resolveFinal(this.origUrl)
+      const final = this.url !== this.origUrl ? this.url : await resolveFinal(this.origUrl)
       // dejamos que el proveedor cierre esa conexión antes de abrir la siguiente
       await sleep(150)
       if (this.destroyed) return true

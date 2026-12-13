@@ -97,3 +97,46 @@ export function markRangeRefused(url: string, refused: boolean) {
     /* nada */
   }
 }
+
+// El proveedor redirige cada petición a su servidor de vídeo con un enlace
+// temporal (token) y cuenta ese enlace como la única conexión permitida. Si al
+// volver a abrir pidiéramos otro, chocaría con el anterior, que el proveedor
+// tarda mucho en dar por cerrado. Guardamos el último enlace de cada vídeo para
+// reutilizarlo: para el proveedor es la misma conexión.
+const FINAL = 'carlatv:final'
+const FINAL_TTL = 8 * 3600 * 1000
+type Finals = Record<string, { u: string; t: number }>
+function finals(): Finals {
+  try {
+    return JSON.parse(localStorage.getItem(FINAL) || '{}') as Finals
+  } catch {
+    return {}
+  }
+}
+export function rememberFinal(orig: string, final: string) {
+  if (!final || final === orig) return
+  try {
+    const f = finals()
+    f[orig] = { u: final, t: Date.now() }
+    const keep = Object.entries(f)
+      .filter(([, v]) => Date.now() - v.t < FINAL_TTL)
+      .sort((a, b) => b[1].t - a[1].t)
+      .slice(0, 20)
+    localStorage.setItem(FINAL, JSON.stringify(Object.fromEntries(keep)))
+  } catch {
+    /* nada */
+  }
+}
+export function cachedFinal(orig: string): string | null {
+  const v = finals()[orig]
+  return v && Date.now() - v.t < FINAL_TTL ? v.u : null
+}
+export function forgetFinal(orig: string) {
+  try {
+    const f = finals()
+    delete f[orig]
+    localStorage.setItem(FINAL, JSON.stringify(f))
+  } catch {
+    /* nada */
+  }
+}

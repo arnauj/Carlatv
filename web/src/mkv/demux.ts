@@ -1,3 +1,4 @@
+import { rememberFinal } from './cache'
 // Demuxer de Matroska por streaming: lee cabecera, pistas e índice con
 // peticiones Range y extrae las muestras de los clusters a medida que llegan.
 
@@ -57,6 +58,7 @@ export class HttpError extends Error {
 export async function rangeFetch(url: string, start: number, end: number | null, signal?: AbortSignal) {
   const res = await fetch(url, { headers: { Range: `bytes=${start}-${end ?? ''}` }, signal })
   if (!res.ok) throw new HttpError(res.status, `El servidor respondió ${res.status}`)
+  if (res.redirected && res.url) rememberFinal(url, res.url)
   // Si el servidor ignora Range (200 en vez de 206) sólo sirve empezando en 0
   if (res.status === 200 && start > 0) throw new HttpError(200, 'El servidor no permite saltar (Range)')
   const total = res.headers.get('content-range')?.match(/\/(\d+)$/)?.[1]
@@ -536,6 +538,7 @@ export async function openMkvStream(url: string, signal?: AbortSignal): Promise<
     head = b
     const r = scanHead(head)
     if (r) {
+      if (res.url) rememberFinal(url, res.url)
       return { finalUrl: res.url || url, info: { ...r, size: total }, reader, leftover: head.subarray(r.firstCluster) }
     }
     if (head.length > MAX) throw new Error('Cabecera del vídeo demasiado grande')
@@ -592,5 +595,6 @@ export async function resolveFinal(url: string): Promise<string> {
   const res = await fetch(url)
   res.body?.cancel().catch(() => {})
   if (!res.ok) throw new HttpError(res.status, `El servidor respondió ${res.status}`)
+  if (res.url) rememberFinal(url, res.url)
   return res.url || url
 }
