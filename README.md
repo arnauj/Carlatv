@@ -121,6 +121,26 @@ cd web && npm install && npm run dev      # http://localhost:5173 (con proxy a /
 - **iPhone (Safari):** abre `https://arnauj.github.io/Carlatv/` y pulsa *Compartir → Añadir a pantalla de inicio*.
 - **Android (Chrome):** abre la URL y pulsa *⋮ → Instalar aplicación*.
 
+## Tele Samsung (app instalada, `tizen/`)
+
+`tizen/` empaqueta el receptor `tv.html` como app de Tizen (`CarlaTV.wgt`): aparece en *Apps* de la tele, se abre con el mando, quita el salvapantallas mientras ves algo y usa las teclas de reproducción del mando Samsung (▶︎/⏸, ⏹, ⏪/⏩; *Atrás* para salir). La primera vez pide la dirección de tu CarlaTV en el hosting, donde está `sala.php`; el **botón rojo (A)** permite cambiarla.
+
+```bash
+./tizen/build.sh [http://tv.midominio.es/]     # → tizen/dist/CarlaTV.wgt (+ usb/userwidget/)
+./tizen/instalar.sh 192.168.1.50 [dirección]   # firma e instala por la red
+```
+
+Necesita [Tizen Studio CLI](https://developer.tizen.org/development/tizen-studio/download) (`tizen` y `sdb`). La primera vez crea un perfil de firma «CarlaTV» con un certificado de autor propio y el de distribuidor público de Tizen. Para actualizar la app, fírmala con el mismo perfil; si cambias de certificado, desinstala antes la versión anterior.
+
+**¿Por USB?** Solo las Samsung de 2015-2017 (Tizen 2.x/3.0) instalan desde un pendrive: copia `dist/usb/userwidget/` a la raíz de un USB en FAT32 y conéctalo; la app aparece al poco en *Apps*. Las teles posteriores (como la de casa, con el menú de 2023 en adelante) **no instalan nada desde USB**. Hay que hacerlo por la red con el modo desarrollador:
+
+1. En la tele: *Apps* → pulsa **1 2 3 4 5** con el mando → **Developer mode: On** → escribe la IP del ordenador → apaga y enciende la tele manteniendo pulsado el botón de encendido.
+2. En el ordenador (en la misma red): `./tizen/instalar.sh <IP de la tele>`. La IP de la tele está en *Configuración → General → Red → Estado de red*.
+
+Si la instalación falla por la firma («signature» o «certificate»), es que ese modelo exige un certificado de Samsung. Créalo en Tizen Studio (*Certificate Manager* → *Samsung*, con tu cuenta Samsung y el DUID de la tele), y luego ejecuta `TIZEN_PROFILE=<nombre del perfil> ./tizen/instalar.sh <IP>`.
+
+Sin instalar nada también funciona: abre `tu-dominio/tv.html` en el navegador *Internet* de la tele.
+
 ## Reproducción
 
 | Contenido | iPhone / iPad | Android / escritorio |

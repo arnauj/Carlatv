@@ -5,3 +5,4 @@ server/target/
 data/
 *.log
 .env
+tizen/dist/
