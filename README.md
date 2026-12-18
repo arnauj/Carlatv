@@ -139,6 +139,16 @@ Necesita [Tizen Studio CLI](https://developer.tizen.org/development/tizen-studio
 
 Si la instalación falla por la firma («signature» o «certificate»), es que ese modelo exige un certificado de Samsung. Créalo en Tizen Studio (*Certificate Manager* → *Samsung*, con tu cuenta Samsung y el DUID de la tele), y luego ejecuta `TIZEN_PROFILE=<nombre del perfil> ./tizen/instalar.sh <IP>`.
 
+### Con TizenBrew (instalar una vez y actualizar desde GitHub)
+
+[TizenBrew](https://github.com/reisxd/TizenBrew) es un cargador de apps caseras para Samsung. Se instala **una sola vez** desde un ordenador. Después carga CarlaTV directamente de este repositorio (vía jsDelivr), así que cada cambio subido a GitHub llega a la tele sin volver a usar el ordenador. El `package.json` de la raíz es el módulo: tipo `app`, abre `web/public/tv.html` y registra las teclas multimedia y el botón rojo.
+
+1. **Instalar TizenBrew:** activa el modo desarrollador de la tele (ver arriba) con la IP del ordenador. Descarga y ejecuta [TizenBrew Installer](https://github.com/reisxd/TizenBrewInstaller/releases/latest) y pulsa *Install TizenBrew*. En Tizen 7 o posterior te pedirá iniciar sesión con una cuenta Samsung para crear el certificado.
+2. **Añadir CarlaTV:** abre TizenBrew en la tele → *Module Manager* → añadir módulo de **GitHub** → escribe `arnauj/Carlatv@main`.
+3. Abre *CarlaTV* en TizenBrew. La primera vez pide la dirección de tu CarlaTV en el hosting. *Atrás* vuelve al menú de TizenBrew.
+
+jsDelivr guarda en caché los ficheros de una rama durante un tiempo: un cambio puede tardar unas horas en llegar a la tele. Para forzarlo, abre `https://purge.jsdelivr.net/gh/arnauj/Carlatv@main/web/public/tv.html`. Si la página se abre sin las API de Tizen, el salvapantallas puede saltar durante una película larga; en ese caso usa la app instalada (`CarlaTV.wgt`).
+
 Sin instalar nada también funciona: abre `tu-dominio/tv.html` en el navegador *Internet* de la tele.
 
 ## Reproducción

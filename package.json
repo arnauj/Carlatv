@@ -1,0 +1,18 @@
+{
+  "name": "carlatv-tv",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Módulo de TizenBrew: receptor de CarlaTV para teles Samsung (web/public/tv.html). La app web está en web/.",
+  "packageType": "app",
+  "appName": "CarlaTV",
+  "appPath": "web/public/tv.html",
+  "keys": [
+    "MediaPlayPause",
+    "MediaPlay",
+    "MediaPause",
+    "MediaStop",
+    "MediaFastForward",
+    "MediaRewind",
+    "ColorF0Red"
+  ]
+}

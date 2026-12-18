@@ -63,7 +63,10 @@
   };
   // En la app instalada (Samsung Tizen…) la página no está en el hosting:
   // sala.php se pide a la dirección guardada (o la que trae el paquete).
-  var APP = !!window.CARLATV_APP;
+  // TizenBrew (módulo «app») sirve esta página desde la propia tele, en
+  // http://127.0.0.1:8081/module/<módulo>/web/public/tv.html
+  var BREW = /^\/module\//.test(window.location.pathname);
+  var APP = !!window.CARLATV_APP || BREW;
   var BASE = APP ? (store.get('carlatv:tvbase') || window.CARLATV_BASE || '') : '';
   var room = store.get('carlatv:tvroom');
   var after = 0;
@@ -230,7 +233,9 @@
     } catch (e) {}
   }
   function exitApp() {
-    try { window.tizen.application.getCurrentApplication().exit(); } catch (e) {}
+    // en TizenBrew se vuelve a su menú (la página no siempre tiene las API de tizen)
+    if (BREW && window.history.length > 1) { window.history.back(); return; }
+    try { window.tizen.application.getCurrentApplication().exit(); } catch (e) { if (BREW) window.history.back(); }
   }
   try {
     var keys = ['MediaPlayPause', 'MediaPlay', 'MediaPause', 'MediaStop', 'MediaFastForward', 'MediaRewind', 'ColorF0Red'];
