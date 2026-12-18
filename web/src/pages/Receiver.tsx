@@ -42,8 +42,10 @@ export function Receiver() {
         if (m.type === 'pair') {
           const p = m.playlist
           const same = playlistsRef.current.find((x) => x.url === p.url && x.username === p.username)
+          const first = playlistsRef.current.length === 0
           store.savePlaylist({ ...(same ?? { localId: Math.random().toString(36).slice(2), icon: 'tv' }), ...p } as never)
           setPaired(true)
+          if (isTv && first) setTimeout(() => go({ name: 'home' }), 1500)
         } else if (m.type === 'play') setReq({ ...m.req, n: Date.now() })
         else if (m.type === 'cmd' && m.cmd === 'stop') setReq(null)
         else window.dispatchEvent(new CustomEvent(REMOTE_EVENT, { detail: m }))
@@ -128,6 +130,15 @@ export function Receiver() {
               <span key={i}>{d}</span>
             ))}
           </div>
+          {!playlist ? (
+            <ol className="receiver-steps">
+              <li>En el iPhone, abre CarlaTV en {site}.</li>
+              <li>
+                Ve a <strong>Ajustes → Televisor</strong>, escribe este código y pulsa <strong>Vincular</strong>.
+              </li>
+              <li>La tele recibirá tu lista y entrará sola en CarlaTV.</li>
+            </ol>
+          ) : (
           <ol className="receiver-steps">
             <li>En el iPhone, abre CarlaTV en {site} y pon lo que quieras ver.</li>
             <li>
@@ -135,6 +146,7 @@ export function Receiver() {
             </li>
             <li>El vídeo se verá aquí y el móvil hará de mando.</li>
           </ol>
+          )}
           <p className="receiver-status">
             {req && !pid && !pidErr ? (
               <Spinner label="Conectando con tu lista…" />

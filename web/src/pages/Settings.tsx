@@ -4,10 +4,10 @@ import { ServerBackend } from '../backend/server'
 import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
 import { back, go } from '../router'
-import { store, useStore, type Playlist } from '../store'
+import { store, useActivePlaylist, useStore, type Playlist } from '../store'
 import { appVersion, checkUpdate, forceReload } from '../update'
 import relayCode from '../relay/worker.js?raw'
-import { forgetTv, linkedTv, tvLinkAvailable } from '../tvlink'
+import { forgetTv, linkedTv, pairTv, tvLinkAvailable } from '../tvlink'
 import { isTv } from '../tv'
 
 const LANGS = ['', 'ES', 'EN', 'FR', 'IT', 'DE', 'PT', 'AR', 'LAT']
@@ -561,9 +561,29 @@ function RelaySection() {
 function TvSection() {
   const [avail, setAvail] = useState<boolean | null>(null)
   const [tv, setTv] = useState(() => linkedTv())
+  const playlist = useActivePlaylist()
+  const [code, setCode] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [pairMsg, setPairMsg] = useState<{ ok: boolean; text: string } | null>(null)
   useEffect(() => {
     tvLinkAvailable().then(setAvail)
   }, [])
+  const pair = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!playlist) return
+    setBusy(true)
+    setPairMsg(null)
+    try {
+      const t = await pairTv(code, playlist)
+      setTv(t)
+      setCode('')
+      setPairMsg({ ok: true, text: `Lista «${playlist.name}» enviada a la tele.` })
+    } catch (x) {
+      setPairMsg({ ok: false, text: (x as Error).message })
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
     <section className="card">
       <h2>Televisor</h2>
@@ -573,6 +593,25 @@ function TvSection() {
         </p>
       ) : (
         <>
+          <p className="muted small">
+            <strong>Pasar la lista a la tele</strong> (app CarlaTV de Samsung, Android TV…): escribe el código de 6 cifras que muestra la tele.
+          </p>
+          <form className="row-btns" onSubmit={pair}>
+            <input
+              className="tv-code-input"
+              inputMode="numeric"
+              autoComplete="off"
+              maxLength={6}
+              placeholder="000000"
+              aria-label="Código de la tele"
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+            />
+            <button className="btn small primary" disabled={busy || code.length !== 6 || !playlist}>
+              {busy ? 'Enviando…' : 'Vincular'}
+            </button>
+          </form>
+          {pairMsg && <p className={pairMsg.ok ? 'cat-ok small' : 'form-error'}>{pairMsg.text}</p>}
           <p className="muted small">
             Para ver en una tele Android TV, Google TV o Fire TV: abre en su navegador <strong>{location.host}/#/receptor</strong>. Saldrá un código; en el
             reproductor del móvil pulsa el botón de la tele y escríbelo. La tele recibe tu lista y el móvil hace de mando.

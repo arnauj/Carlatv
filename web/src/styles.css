@@ -2912,3 +2912,14 @@ html.tv .poster-card:focus:hover .poster {
 html.tv .player :is([aria-label='Imagen en imagen'], [aria-label='Pantalla completa'], [aria-label='AirPlay'], [aria-label='Enviar a Chromecast'], [aria-label='Enviar a la tele']) {
   display: none;
 }
+.tv-code-input {
+  width: 9.5em;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-3);
+  color: inherit;
+  font-size: 20px;
+  letter-spacing: 0.25em;
+  text-align: center;
+}
