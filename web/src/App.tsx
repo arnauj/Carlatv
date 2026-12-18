@@ -13,6 +13,7 @@ import { ReminderToast } from './components/Reminders'
 import { PlaylistForm, Settings } from './pages/Settings'
 import { go, useRoute, type Route } from './router'
 import { store, useActivePlaylist, useStore } from './store'
+import { isTv } from './tv'
 
 // el reproductor (con hls.js) se carga solo cuando hace falta
 const Player = lazy(() => import('./components/Player').then((m) => ({ default: m.Player })))
@@ -134,6 +135,12 @@ export default function App() {
               <span>{t.label}</span>
             </button>
           ))}
+          {isTv && (
+            <button onClick={() => go({ name: 'receiver' })} aria-label="Enviar desde el móvil">
+              <Icon name="cast" size={24} />
+              <span>Desde el móvil</span>
+            </button>
+          )}
           <button className={`only-wide ${route.name === 'settings' ? 'on' : ''}`} onClick={() => go({ name: 'settings' })}>
             <Icon name="settings" size={24} />
             <span>Ajustes</span>

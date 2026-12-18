@@ -123,7 +123,11 @@ cd web && npm install && npm run dev      # http://localhost:5173 (con proxy a /
 
 ## Tele Samsung (app instalada, `tizen/`)
 
-`tizen/` empaqueta el receptor `tv.html` como app de Tizen (`CarlaTV.wgt`): aparece en *Apps* de la tele, se abre con el mando, quita el salvapantallas mientras ves algo y usa las teclas de reproducción del mando Samsung (▶︎/⏸, ⏹, ⏪/⏩; *Atrás* para salir). La primera vez pide la dirección de tu CarlaTV en el hosting, donde está `sala.php`; el **botón rojo (A)** permite cambiarla.
+La app de la tele es **la misma CarlaTV del hosting en «modo tele»**: TV en vivo, películas, series, búsqueda y guía, manejadas con el mando. Las flechas mueven el recuadro, OK abre y *Atrás* vuelve. En el reproductor, OK pausa o sigue, ◀ ▶ saltan 10 s, ⏪ ⏩ saltan 30 s y CH+ CH− cambian de canal. El modo tele se activa solo en las Smart TV; en cualquier navegador se fuerza con `?tv=1` y se quita con `?tv=0`.
+
+Para no escribir usuario y contraseña con el mando, la primera vez pulsa **Recibir la lista desde el móvil**: la tele muestra un código y el iPhone le pasa la lista. Lo mismo está luego en el menú, en **Desde el móvil**.
+
+`tizen/` (y el módulo de TizenBrew) es solo el lanzador: la primera vez pide la dirección de tu CarlaTV en el hosting y después abre la app desde allí, así que siempre está al día. El **botón rojo (A)**, mientras pone «Abriendo CarlaTV…», permite cambiar la dirección; *Atrás* en el inicio de la app sale.
 
 ```bash
 ./tizen/build.sh [http://tv.midominio.es/]     # → tizen/dist/CarlaTV.wgt (+ usb/userwidget/)

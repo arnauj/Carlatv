@@ -4,8 +4,10 @@ import { Gate } from './Gate'
 import './styles.css'
 import { startUpdates } from './update'
 import { probeHls } from './hlsBridge'
+import { initTv } from './tv'
 
 startUpdates()
+initTv()
 // AirPlay de .mkv: comprobamos pronto si el conversor está junto a la app
 if ('WebKitPlaybackTargetAvailabilityEvent' in window) probeHls()
 

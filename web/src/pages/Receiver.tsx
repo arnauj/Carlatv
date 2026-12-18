@@ -4,6 +4,8 @@ import { Spinner } from '../components/Cards'
 import { Icon } from '../components/Icon'
 import { Ctx, type PlayRequest } from '../ctx'
 import { store, useActivePlaylist, useStore } from '../store'
+import { go } from '../router'
+import { isTv } from '../tv'
 import { REMOTE_EVENT, setReceiver, startReceiver, STATUS_EVENT, tvLinkAvailable, type TvMsg, type TvStatus } from '../tvlink'
 
 const Player = lazy(() => import('../components/Player').then((m) => ({ default: m.Player })))
@@ -147,6 +149,11 @@ export function Receiver() {
             )}
           </p>
           {err && <p className="cat-err">{err}</p>}
+          {isTv && playlist && (
+            <button className="btn primary" data-tv-focus autoFocus onClick={() => go({ name: 'home' })}>
+              Ir a CarlaTV
+            </button>
+          )}
         </>
       )}
     </div>

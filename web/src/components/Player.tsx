@@ -23,6 +23,7 @@ import {
 import { hlsKnown, hlsUrlFor, probeHls } from '../hlsBridge'
 import { cachedCheck, checkLive, problemText, rememberCheck } from '../liveCheck'
 import { castLoad, castSeek, castStop, castToggle, initCast, onCast, requestCast, type CastState } from '../cast'
+import { isKey, isTv, KEY } from '../tv'
 import { forgetTv, isReceiver, linkedTv, pairTv, REMOTE_EVENT, sendTv, slimRequest, STATUS_EVENT, tvLinkAvailable, tvState, type LinkedTv, type TvMsg, type TvStatus } from '../tvlink'
 
 /** direct: el navegador abre el fichero · compat: remux en el servidor · mse: remux .mkv en el propio navegador */
@@ -903,16 +904,28 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     else v.requestPictureInPicture?.().catch(() => {})
   }
 
-  // teclado (escritorio / TV)
+  // teclado (escritorio) y mando de la tele
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
-      if (e.key === ' ' || e.key === 'k') {
+      const a = document.activeElement
+      // con un botón del reproductor seleccionado, OK lo pulsa
+      const onControl = !!a && a !== document.body && !!wrap.current?.contains(a) && a !== wrap.current
+      if (e.key === ' ' || e.key === 'k' || isKey(e, KEY.playPause) || (isTv && e.key === 'Enter' && !onControl)) {
         e.preventDefault()
         toggle()
-      } else if (e.key === 'ArrowRight') seekTo(position + 10)
+      } else if (isKey(e, KEY.play)) video.current?.play().catch(() => {})
+      else if (isKey(e, KEY.pause)) video.current?.pause()
+      else if (isKey(e, KEY.stop)) onClose()
+      else if (isKey(e, KEY.ff)) seekTo(position + 30)
+      else if (isKey(e, KEY.rew)) seekTo(position - 30)
+      else if (live && isKey(e, KEY.chUp)) zapBy(1)
+      else if (live && isKey(e, KEY.chDown)) zapBy(-1)
+      else if (e.key === 'ArrowRight') seekTo(position + 10)
       else if (e.key === 'ArrowLeft') seekTo(position - 10)
       else if (e.key === 'f') fullscreen()
       else if (e.key === 'Escape' && !document.fullscreenElement) onClose()
+      else return
+      if (isTv) poke()
     }
     window.addEventListener('keydown', on)
     return () => window.removeEventListener('keydown', on)
@@ -1614,7 +1627,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
               <Icon name="rewind" size={28} />
             </button>
           )}
-          <button className="icon-btn huge glass" onClick={toggle} aria-label={(casting ? cast?.playing : playing) ? 'Pausa' : 'Reproducir'}>
+          <button className="icon-btn huge glass" data-tv-focus onClick={toggle} aria-label={(casting ? cast?.playing : playing) ? 'Pausa' : 'Reproducir'}>
             <Icon name={(casting ? cast?.playing : playing) ? 'pause' : 'play'} size={36} fill />
           </button>
           {!live && (

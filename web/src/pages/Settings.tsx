@@ -8,6 +8,7 @@ import { store, useStore, type Playlist } from '../store'
 import { appVersion, checkUpdate, forceReload } from '../update'
 import relayCode from '../relay/worker.js?raw'
 import { forgetTv, linkedTv, tvLinkAvailable } from '../tvlink'
+import { isTv } from '../tv'
 
 const LANGS = ['', 'ES', 'EN', 'FR', 'IT', 'DE', 'PT', 'AR', 'LAT']
 
@@ -330,8 +331,18 @@ export function PlaylistForm({ id, first }: { id?: string; first?: boolean }) {
           </header>
         )}
 
+        {first && isTv && (
+          <section className="login-card">
+            <h2>Desde el móvil</h2>
+            <p className="muted small">Sin escribir nada con el mando: la tele muestra un código y el iPhone le pasa tu lista.</p>
+            <button type="button" className="btn primary" data-tv-focus onClick={() => go({ name: 'receiver' })}>
+              <Icon name="cast" size={20} /> Recibir la lista desde el móvil
+            </button>
+          </section>
+        )}
+
         <section className="login-card">
-          {first && <h2>Conecta tu lista</h2>}
+          {first && <h2>{isTv ? 'O escríbela con el mando' : 'Conecta tu lista'}</h2>}
           <p className="muted small">Los datos de acceso Xtream Codes que te dio tu proveedor.</p>
 
           <label className="login-field">

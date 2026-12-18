@@ -2859,3 +2859,56 @@ h2 {
   font-size: 20px;
   color: var(--muted, #a1a1aa);
 }
+
+/* ---------- modo tele (mando a distancia) ---------- */
+html.tv :is(button, a, input, select, textarea, [tabindex]) {
+  scroll-margin: 110px 140px;
+}
+html.tv :is(button, a, input, select, textarea, [tabindex]):focus {
+  outline: 4px solid #fff;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 9px rgba(229, 9, 20, 0.6);
+  position: relative;
+  z-index: 2;
+}
+html.tv input:focus {
+  outline-offset: 0;
+}
+/* en las carátulas el recuadro va en la imagen y la tarjeta crece */
+html.tv :is(.poster-card, .rank-card):focus {
+  outline: none;
+  box-shadow: none;
+}
+html.tv :is(.poster-card, .rank-card):focus .poster {
+  transform: scale(1.05);
+  outline: 4px solid #fff;
+  outline-offset: -4px;
+  box-shadow: 0 0 0 4px rgba(229, 9, 20, 0.85), 0 14px 30px rgba(0, 0, 0, 0.6);
+}
+html.tv .poster-card {
+  gap: 12px;
+}
+/* sitio para que la carátula seleccionada crezca sin cortarse */
+html.tv .row-scroll {
+  padding-top: 14px;
+  padding-bottom: 14px;
+  margin-top: -14px;
+  margin-bottom: -10px;
+}
+html.tv .poster-card:focus .poster-title {
+  color: #fff;
+}
+html.tv .tabbar button:focus {
+  outline-offset: -4px;
+}
+/* sin ratón: nada de efectos al pasar por encima */
+html.tv .poster-card:hover .poster {
+  transform: none;
+}
+html.tv .poster-card:focus:hover .poster {
+  transform: scale(1.05);
+}
+/* en la tele sobran: ya está a pantalla completa y no hay AirPlay ni Chromecast */
+html.tv .player :is([aria-label='Imagen en imagen'], [aria-label='Pantalla completa'], [aria-label='AirPlay'], [aria-label='Enviar a Chromecast'], [aria-label='Enviar a la tele']) {
+  display: none;
+}

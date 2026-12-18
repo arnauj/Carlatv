@@ -11,6 +11,8 @@ export default defineConfig({
   base,
   define: { __APP_VERSION__: JSON.stringify(version) },
   worker: { format: 'es' },
+  // también para el navegador de las Smart TV (Samsung 2021+ ≈ Chromium 85-94)
+  build: { target: ['es2020', 'chrome85', 'safari15', 'firefox91'] },
   plugins: [
     react(),
     VitePWA({

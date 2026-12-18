@@ -278,8 +278,7 @@
       if (b !== BASE) { gen++; room = null; after = 0; store.set('carlatv:tvroom', null); }
       BASE = b; store.set('carlatv:tvbase', b);
       $('setup').style.display = 'none';
-      $('idle').style.display = 'block';
-      if (room && room.code) { show(); poll(); } else newRoom();
+      launch();
     };
     x.send();
   }
@@ -290,11 +289,11 @@
     if (inSetup) {
       // OK con el texto sin tocar abre el teclado de la tele; Hecho (65376) o OK tras escribir, guarda
       if (k === 65376 || (k === 13 && $('base').value !== prefill)) { e.preventDefault(); saveSetup(); }
-      else if (k === 10009 || k === 65385) { if (BASE) { try { $('base').blur(); } catch (x) {} inSetup = false; $('setup').style.display = 'none'; $('idle').style.display = 'block'; } else exitApp(); }
+      else if (k === 10009 || k === 65385) { if (BASE) { try { $('base').blur(); } catch (x) {} inSetup = false; $('setup').style.display = 'none'; launch(); } else exitApp(); }
       return;
     }
     if (!current) {
-      if (APP && k === 403) openSetup();
+      if (APP && k === 403) { clearTimeout(launchTimer); openSetup(); }
       else if (k === 10009) exitApp();
       return;
     }
@@ -306,10 +305,38 @@
     else osd();
   });
 
-  if (APP) $('idleHint').style.display = 'block';
+  // --- app instalada: es solo el lanzador de la app completa del hosting ---
+  // (la app de la tele se maneja con el mando: TV en vivo, películas, series…)
+  var launchTimer = 0;
+  function launch() {
+    $('idle').style.display = 'block';
+    $('code').style.display = 'none';
+    $('idle').getElementsByTagName('div')[1].innerHTML = 'Abriendo CarlaTV…';
+    $('idle').getElementsByTagName('div')[3].style.display = 'none';
+    status(BASE.replace(/^https?:\/\//, '').replace(/\/$/, ''));
+    clearTimeout(launchTimer);
+    launchTimer = setTimeout(function () {
+      if (inSetup) return;
+      try { window.sessionStorage.setItem('carlatv:launched', '1'); } catch (e) {}
+      window.location.href = BASE + '?tv=1#/';
+    }, 1500);
+  }
+  // al volver de la app (Atrás en su inicio), salimos
+  function returning() {
+    var r = null;
+    try { r = window.sessionStorage.getItem('carlatv:launched'); window.sessionStorage.removeItem('carlatv:launched'); } catch (e) {}
+    return r === '1';
+  }
+  window.addEventListener('pageshow', function (e) { if (APP && e.persisted && returning()) exitApp(); });
+
   screenSaver(true);
-  if (APP && !BASE) openSetup();
-  else if (room && room.code) { show(); poll(); } else newRoom();
+  if (APP) {
+    $('idleHint').innerHTML = 'Botón rojo (A): cambiar el servidor';
+    $('idleHint').style.display = 'block';
+    if (returning()) exitApp();
+    else if (!BASE) openSetup();
+    else launch();
+  } else if (room && room.code) { show(); poll(); } else newRoom();
 })();
 </script>
 </body>
