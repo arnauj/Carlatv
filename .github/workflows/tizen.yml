@@ -1,0 +1,41 @@
+# Publica la app de CarlaTV para teles Samsung (CarlaTV.wgt) como release de
+# GitHub, para instalarla con TizenBrew Installer → «Install from GitHub» →
+# arnauj/Carlatv. El instalador la firma con tu certificado de Samsung.
+#
+# Se lanza a mano: Actions → «App Samsung (Tizen)» → Run workflow.
+name: App Samsung (Tizen)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versión (p. ej. 1.0.0)'
+        required: true
+        default: '1.0.0'
+      url:
+        description: 'Dirección de tu CarlaTV (la app la abre al arrancar)'
+        required: true
+        default: 'http://carlatv.neleste.com/'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construir CarlaTV.wgt
+        env:
+          BASE_URL: ${{ inputs.url }}
+        run: ./tizen/build.sh "$BASE_URL"
+      - name: Publicar la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          BASE_URL: ${{ inputs.url }}
+        run: |
+          gh release create "tv-$VERSION" tizen/dist/CarlaTV.wgt \
+            --target "$GITHUB_SHA" \
+            --title "CarlaTV para Samsung $VERSION" \
+            --notes "App CarlaTV para teles Samsung (Tizen). Instálala con TizenBrew Installer → Install from GitHub → arnauj/Carlatv. Abre $BASE_URL en modo tele; el botón rojo, al arrancar, permite cambiar la dirección."

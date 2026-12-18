@@ -81,7 +81,7 @@ PY
   [ "$WGT" = "$OUT/CarlaTV.wgt" ] || mv "$WGT" "$OUT/CarlaTV.wgt"
   echo "Paquete firmado con el perfil «$PROFILE»."
 else
-  echo "AVISO: no encuentro el CLI de Tizen; el paquete queda SIN FIRMAR (la tele no lo instalará así)." >&2
+  echo "AVISO: no encuentro el CLI de Tizen; el paquete queda SIN FIRMAR. TizenBrew Installer lo firma al instalarlo; para «tizen install» hay que firmarlo." >&2
   (cd "$BUILD" && zip -qr "$OUT/CarlaTV.wgt" .)
 fi
 
