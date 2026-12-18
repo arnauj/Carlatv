@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets" id="http://carlatv.app/tv" version="1.0.0" viewmodes="maximized">
-    <tizen:application id="CarlaTV001.CarlaTV" package="CarlaTV001" required_version="2.3"/>
+<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets" id="http://carlatv.app/tv" version="1.0.1" viewmodes="maximized">
+    <tizen:application id="CarlaTV001.CarlaTV" package="CarlaTV001" required_version="3.0"/>
+    <author href="https://github.com/arnauj/Carlatv">CarlaTV</author>
     <content src="index.html"/>
     <icon src="icon.png"/>
     <name>CarlaTV</name>
     <feature name="http://tizen.org/feature/screen.size.all"/>
     <tizen:profile name="tv-samsung"/>
     <tizen:privilege name="http://tizen.org/privilege/internet"/>
+    <tizen:privilege name="http://developer.samsung.com/privilege/network.public"/>
     <tizen:privilege name="http://tizen.org/privilege/tv.inputdevice"/>
     <access origin="*" subdomains="true"/>
     <tizen:allow-navigation>*</tizen:allow-navigation>
