@@ -4,9 +4,44 @@ import { registerSW } from 'virtual:pwa-register'
 
 let reg: ServiceWorkerRegistration | undefined
 
+/** Viendo un vídeo o escribiendo: no es momento de recargar. */
+function busy() {
+  if (document.querySelector('.player')) return true
+  const a = document.activeElement
+  return (a instanceof HTMLInputElement && a.type !== 'checkbox' && a.value !== '') || a instanceof HTMLTextAreaElement
+}
+
+let waiting = false
+/** Recarga con la versión nueva en cuanto no moleste. */
+function reloadWhenIdle() {
+  if (!busy()) return location.reload()
+  if (waiting) return
+  waiting = true
+  setInterval(() => !busy() && location.reload(), 3000)
+}
+
+/**
+ * Tras publicar una versión, los trozos de la anterior ya no existen: si falla
+ * la carga de uno, recargamos (una vez) para coger los nuevos.
+ */
+function recoverMissingChunks() {
+  window.addEventListener('vite:preloadError', () => {
+    const KEY = 'carlatv:chunkreload'
+    try {
+      if (!navigator.onLine || Date.now() - Number(sessionStorage.getItem(KEY) ?? 0) < 60000) return
+      sessionStorage.setItem(KEY, String(Date.now()))
+    } catch {
+      return // sin almacenamiento no podemos evitar un bucle
+    }
+    location.reload()
+  })
+}
+
 export function startUpdates() {
+  recoverMissingChunks()
   registerSW({
-    immediate: true, // autoUpdate: al activarse la versión nueva se recarga sola
+    immediate: true,
+    onNeedReload: reloadWhenIdle,
     onRegisteredSW(_url, r) {
       reg = r
       if (!r) return

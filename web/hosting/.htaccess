@@ -22,5 +22,11 @@
   ExpiresActive On
   ExpiresByType application/javascript "access plus 1 year"
   ExpiresByType text/css "access plus 1 year"
+  ExpiresByType image/png "access plus 1 week"
+  ExpiresByType image/svg+xml "access plus 1 week"
+</IfModule>
+# texto comprimido: la app ocupa unas 3 veces menos (el vídeo no se toca)
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE text/html text/css text/javascript application/javascript application/manifest+json image/svg+xml
 </IfModule>
 AddType application/manifest+json .webmanifest

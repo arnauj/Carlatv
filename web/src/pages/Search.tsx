@@ -9,6 +9,7 @@ import { GENRES } from '../backend/core'
 import { cleanFilters, NO_FILTERS, store, useStore } from '../store'
 
 const GENRE_LABELS: Record<string, string> = Object.fromEntries(GENRES.map((g) => [g.id, g.label]))
+const PAGE = 60
 const LABEL: Record<Kind, string> = { live: 'TV en vivo', movie: 'Películas', series: 'Series' }
 
 export function Search({ visible }: { visible: boolean }) {
@@ -21,6 +22,9 @@ export function Search({ visible }: { visible: boolean }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [tab, setTab] = useState<Kind | 'all'>('all')
+  /** resultados que se piden de cada tipo («Ver más» pide otros tantos) */
+  const [limit, setLimit] = useState(PAGE)
+  const [retry, setRetry] = useState(0)
   const input = useRef<HTMLInputElement>(null)
   const saved = useStore((s) => s.filters.search)
   const filters = useMemo(() => (saved ? cleanFilters(saved) : NO_FILTERS), [saved])
@@ -38,6 +42,8 @@ export function Search({ visible }: { visible: boolean }) {
     sessionStorage.setItem('search', q)
     if (q.trim().length < 2) {
       setRes(null)
+      setError(null)
+      setLoading(false)
       return
     }
     let off = false
@@ -45,7 +51,7 @@ export function Search({ visible }: { visible: boolean }) {
       setLoading(true)
       setError(null)
       api
-        .search(pid, q, onlyLang && lang ? lang : undefined, 60, {
+        .search(pid, q, onlyLang && lang ? lang : undefined, limit, {
           genres: filters.genres,
           ratings: filters.ratings,
           years: filters.years,
@@ -60,7 +66,12 @@ export function Search({ visible }: { visible: boolean }) {
       clearTimeout(t)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, pid, lang, onlyLang, fkey])
+  }, [q, pid, lang, onlyLang, fkey, limit, retry])
+  // otra búsqueda: volvemos a la primera página
+  const search = (v: string) => {
+    setQ(v)
+    setLimit(PAGE)
+  }
   const setF = (f: typeof filters) => store.setFilters('search', activeCount(f) ? f : null)
   const sortLabel = SEARCH_SORTS.find((s) => s.id === sort)?.label ?? 'Relevancia'
 
@@ -80,7 +91,8 @@ export function Search({ visible }: { visible: boolean }) {
           <input
             ref={input}
             value={q}
-            onChange={(e) => setQ(e.target.value)}
+            onChange={(e) => search(e.target.value)}
+            aria-label="Buscar"
             placeholder="Canales, películas, series…"
             enterKeyHint="search"
             autoCorrect="off"
@@ -93,7 +105,7 @@ export function Search({ visible }: { visible: boolean }) {
             }}
           />
           {q && (
-            <button className="icon-btn small" onClick={() => setQ('')} aria-label="Borrar">
+            <button className="icon-btn small" onClick={() => search('')} aria-label="Borrar">
               <Icon name="close" size={16} />
             </button>
           )}
@@ -148,7 +160,7 @@ export function Search({ visible }: { visible: boolean }) {
       {suggest.length > 0 && (
         <div className="chips suggest">
           {suggest.map((s) => (
-            <button key={s} className="chip" onClick={() => setQ(s)}>
+            <button key={s} className="chip" onClick={() => search(s)}>
               <Icon name="clock" size={14} /> {s}
             </button>
           ))}
@@ -156,7 +168,7 @@ export function Search({ visible }: { visible: boolean }) {
       )}
 
       {loading && <Spinner />}
-      {error && <ErrorBox message={error} />}
+      {error && <ErrorBox message={error} onRetry={() => setRetry((n) => n + 1)} />}
       {!res && !loading && q.trim() === '' && recent.length > 0 && (
         <section className="recent">
           <div className="row-head">
@@ -167,7 +179,7 @@ export function Search({ visible }: { visible: boolean }) {
           </div>
           {recent.map((s) => (
             <div key={s} className="recent-item">
-              <button className="recent-q" onClick={() => setQ(s)}>
+              <button className="recent-q" onClick={() => search(s)}>
                 <Icon name="clock" size={16} /> {s}
               </button>
               <button className="icon-btn small" onClick={() => store.removeSearch(s)} aria-label={`Quitar «${s}»`}>
@@ -177,7 +189,7 @@ export function Search({ visible }: { visible: boolean }) {
           ))}
         </section>
       )}
-      {!res && !loading && (q.trim() !== '' || recent.length === 0) && (
+      {!res && !loading && !error && (q.trim() !== '' || recent.length === 0) && (
         <p className="muted center pad">Escribe al menos 2 letras para buscar en toda la lista.</p>
       )}
 
@@ -219,6 +231,11 @@ export function Search({ visible }: { visible: boolean }) {
                   ),
                 )}
               </div>
+              {res[k].total > res[k].items.length && res[k].items.length >= limit && (
+                <button className="btn small more" disabled={loading} onClick={() => setLimit(limit + PAGE * 2)}>
+                  Ver más
+                </button>
+              )}
             </section>
           ),
         )}

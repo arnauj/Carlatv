@@ -1,22 +1,55 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { api } from './api'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { api, ApiError } from './api'
 import { ErrorBox, Spinner } from './components/Cards'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { Icon } from './components/Icon'
 import { Ctx, type PlayRequest } from './ctx'
 import { Browse } from './pages/Browse'
 import { MovieDetail, SeriesDetail } from './pages/Detail'
 import { Home } from './pages/Home'
 import { Search } from './pages/Search'
-import { Guide } from './pages/Guide'
-import { Receiver } from './pages/Receiver'
 import { ReminderToast } from './components/Reminders'
-import { PlaylistForm, Settings } from './pages/Settings'
 import { go, useRoute, type Route } from './router'
 import { store, useActivePlaylist, useStore } from './store'
 import { isTv } from './tv'
 
-// el reproductor (con hls.js) se carga solo cuando hace falta
-const Player = lazy(() => import('./components/Player').then((m) => ({ default: m.Player })))
+// lo que no hace falta para arrancar se carga aparte
+const loadPlayer = () => import('./components/Player')
+const loadSettings = () => import('./pages/Settings')
+const loadGuide = () => import('./pages/Guide')
+const Player = lazy(() => loadPlayer().then((m) => ({ default: m.Player })))
+const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })))
+const PlaylistForm = lazy(() => loadSettings().then((m) => ({ default: m.PlaylistForm })))
+const Guide = lazy(() => loadGuide().then((m) => ({ default: m.Guide })))
+const Receiver = lazy(() => import('./pages/Receiver').then((m) => ({ default: m.Receiver })))
+
+/** Sección a la que pertenece cada pantalla (para marcarla en la barra). */
+const SECTION: Partial<Record<Route['name'], Route['name']>> = { movie: 'movies', show: 'series', guide: 'live' }
+
+function Splash({ children }: { children?: ReactNode }) {
+  return (
+    <div className="splash">
+      <div className="logo">
+        Carla<span>TV</span>
+      </div>
+      {children}
+    </div>
+  )
+}
+
+function useOnline() {
+  const [online, setOnline] = useState(navigator.onLine)
+  useEffect(() => {
+    const on = () => setOnline(navigator.onLine)
+    window.addEventListener('online', on)
+    window.addEventListener('offline', on)
+    return () => {
+      window.removeEventListener('online', on)
+      window.removeEventListener('offline', on)
+    }
+  }, [])
+  return online
+}
 
 const TABS: { route: Route; label: string; icon: string }[] = [
   { route: { name: 'home' }, label: 'Inicio', icon: 'home' },
@@ -45,15 +78,28 @@ export default function App() {
     let off = false
     setPid(null)
     setConnError(null)
-    api
-      .register(playlist)
-      .then((r) => {
+    const connect = async () => {
+      // lista ya usada aquí: abrimos con lo guardado y la validamos después
+      const known = await api.resume!(playlist).catch(() => null)
+      if (off) return
+      if (known) {
+        setFfmpeg(api.canTranscode)
+        setPid(known)
+      }
+      try {
+        const r = await api.register(playlist)
         if (off) return
         setFfmpeg(api.canTranscode)
         if (r.id !== playlist.serverId) store.savePlaylist({ ...playlist, serverId: r.id })
         setPid(r.id)
-      })
-      .catch((e) => !off && setConnError(e.message))
+      } catch (e) {
+        // sin conexión seguimos con lo guardado; con la clave rechazada, no
+        if (off || (known && !(e instanceof ApiError && e.status === 401))) return
+        setPid(null)
+        setConnError((e as Error).message)
+      }
+    }
+    connect()
     return () => {
       off = true
     }
@@ -91,16 +137,34 @@ export default function App() {
     if (isTab(route.name) && !mounted.has(route.name)) setMounted(new Set(mounted).add(route.name))
   }, [route.name, mounted])
 
-  if (route.name === 'receiver') return <Receiver />
-  if (!hasPlaylists || !playlist) return <PlaylistForm first />
-  if (route.name === 'playlist') return <PlaylistForm id={route.id} />
+  // con la app ya abierta y sin nada que hacer, adelantamos la carga del resto
+  useEffect(() => {
+    if (!pid) return
+    const t = setTimeout(() => {
+      for (const load of [loadPlayer, loadGuide, loadSettings]) load().catch(() => {})
+    }, 2500)
+    return () => clearTimeout(t)
+  }, [pid])
 
-  if (!pid) {
+  const online = useOnline()
+  const ctx = useMemo(() => (pid && playlist ? { pid, playlist, ffmpeg, play } : null), [pid, playlist, ffmpeg, play])
+
+  if (route.name === 'receiver' || !hasPlaylists || !playlist || route.name === 'playlist')
     return (
-      <div className="splash">
-        <div className="logo">
-          Carla<span>TV</span>
-        </div>
+      <Suspense fallback={<Splash><Spinner /></Splash>}>
+        {route.name === 'receiver' ? (
+          <Receiver />
+        ) : !playlist ? (
+          <PlaylistForm first />
+        ) : (
+          <PlaylistForm key={route.name === 'playlist' ? route.id : undefined} id={route.name === 'playlist' ? route.id : undefined} />
+        )}
+      </Suspense>
+    )
+
+  if (!ctx) {
+    return (
+      <Splash>
         {connError ? (
           <>
             <ErrorBox message={connError} onRetry={() => setAttempt((a) => a + 1)} />
@@ -111,24 +175,32 @@ export default function App() {
         ) : (
           <Spinner label={`Conectando con ${playlist.name}…`} />
         )}
-      </div>
+      </Splash>
     )
   }
 
   const tabActive = (n: TabName) => route.name === n
+  const section = SECTION[route.name] ?? route.name
+  const openTab = (r: Route) => {
+    if (route.name !== r.name) return go(r)
+    // ya estamos en ella: arriba del todo
+    const view = [...document.querySelectorAll<HTMLElement>('.content > .view')].find((v) => v.offsetHeight > 0)
+    view?.scrollTo({ top: 0, behavior: 'smooth' })
+  }
 
   return (
-    <Ctx.Provider value={{ pid, playlist, ffmpeg, play }}>
+    <Ctx.Provider value={ctx}>
       <div className="app">
-        <nav className="tabbar">
+        <nav className="tabbar" aria-label="Secciones">
           <div className="brand">
             Carla<span>TV</span>
           </div>
           {TABS.map((t) => (
             <button
               key={t.route.name}
-              className={route.name === t.route.name ? 'on' : ''}
-              onClick={() => go(t.route)}
+              className={section === t.route.name ? 'on' : ''}
+              aria-current={section === t.route.name ? 'page' : undefined}
+              onClick={() => openTab(t.route)}
               aria-label={t.label}
             >
               <Icon name={t.icon} size={24} />
@@ -153,23 +225,32 @@ export default function App() {
           {mounted.has('movies') && <Browse kind="movie" visible={tabActive('movies')} />}
           {mounted.has('series') && <Browse kind="series" visible={tabActive('series')} />}
           {mounted.has('search') && <Search visible={tabActive('search')} />}
-          {route.name === 'movie' && <MovieDetail id={route.id} />}
-          {route.name === 'show' && <SeriesDetail id={route.id} />}
-          {route.name === 'settings' && <Settings />}
-          {route.name === 'guide' && <Guide />}
+          {route.name === 'movie' && <MovieDetail key={`${pid}:${route.id}`} id={route.id} />}
+          {route.name === 'show' && <SeriesDetail key={`${pid}:${route.id}`} id={route.id} />}
+          <Suspense fallback={<div className="view"><Spinner /></div>}>
+            {route.name === 'settings' && <Settings />}
+            {route.name === 'guide' && <Guide />}
+          </Suspense>
         </main>
 
         <ReminderToast />
+        {!online && !playing && (
+          <p className="offline-pill" role="status">
+            Sin conexión a internet
+          </p>
+        )}
 
         {playing && (
-          <Suspense fallback={<div className="player"><div className="player-spinner" /></div>}>
-          <Player
-            key={`${playing.kind}:${playing.id}:${playing.catchup?.start ?? ""}`}
-            req={playing}
-            onClose={closePlayer}
-            onNext={(r) => setPlaying(r)}
-          />
-          </Suspense>
+          <ErrorBoundary onClose={closePlayer}>
+            <Suspense fallback={<div className="player"><div className="player-spinner" /></div>}>
+              <Player
+                key={`${playing.kind}:${playing.id}:${playing.catchup?.start ?? ''}`}
+                req={playing}
+                onClose={closePlayer}
+                onNext={setPlaying}
+              />
+            </Suspense>
+          </ErrorBoundary>
         )}
       </div>
     </Ctx.Provider>

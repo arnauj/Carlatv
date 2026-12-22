@@ -134,13 +134,13 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
     if (!el) return
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries[0].isIntersecting && !loading && total !== null && items.length < total) load(items.length)
+        if (entries[0].isIntersecting && !loading && !error && total !== null && items.length < total) load(items.length)
       },
       { root: scroller.current, rootMargin: '800px' },
     )
     io.observe(el)
     return () => io.disconnect()
-  }, [items.length, total, loading, load])
+  }, [items.length, total, loading, error, load])
 
   const pick = (id: string | null) => {
     store.setCat(pid, kind, id)
@@ -149,13 +149,24 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
 
   const catName = category ? (categories?.find((c) => c.id === category)?.name ?? 'Categoría') : 'Todas'
 
-  const open = (it: Item) => {
-    if (kind === 'live') {
-      setPlaying(it.id)
-      play({ kind: 'live', id: it.id, ext: 'm3u8', title: it.name, icon: it.icon, archiveDays: it.archive ?? 0, channels: items.map((c) => ({ id: c.id, name: c.name, icon: c.icon, archive: c.archive })) })
-    } else if (kind === 'movie') go({ name: 'movie', id: it.id })
-    else go({ name: 'show', id: it.id })
-  }
+  // la rejilla puede tener miles de tarjetas: solo se repinta si cambian los datos
+  // (no al escribir en el filtro o abrir una hoja)
+  const grid = useMemo(() => {
+    const open = (it: Item) => {
+      if (kind === 'live') {
+        setPlaying(it.id)
+        play({ kind: 'live', id: it.id, ext: 'm3u8', title: it.name, icon: it.icon, archiveDays: it.archive ?? 0, channels: items.map((c) => ({ id: c.id, name: c.name, icon: c.icon, archive: c.archive })) })
+      } else if (kind === 'movie') go({ name: 'movie', id: it.id })
+      else go({ name: 'show', id: it.id })
+    }
+    return items.map((it) =>
+      kind === 'live' ? (
+        <ChannelCard key={it.id} item={it} active={playing === it.id} onClick={() => open(it)} />
+      ) : (
+        <PosterCard key={it.id} item={it} onClick={() => open(it)} />
+      ),
+    )
+  }, [items, kind, playing, play])
 
   return (
     <div className="view" ref={scroller} style={{ display: visible ? undefined : 'none' }}>
@@ -220,7 +231,8 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
           <input
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            placeholder={`Filtrar ${TITLES[kind].toLowerCase()}…`}
+            placeholder={`Filtrar ${kind === 'live' ? 'canales' : TITLES[kind].toLowerCase()}…`}
+            aria-label={`Filtrar ${kind === 'live' ? 'canales' : TITLES[kind].toLowerCase()}`}
             enterKeyHint="search"
           />
           {filter && (
@@ -229,23 +241,32 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
             </button>
           )}
         </div>
-        {total !== null && <p className="muted small">{total.toLocaleString('es')} resultados</p>}
+        {total !== null && <p className="muted small">{total.toLocaleString('es')} {total === 1 ? 'resultado' : 'resultados'}</p>}
       </header>
 
       <div className={kind === 'live' ? 'grid channels' : 'grid posters'}>
-        {items.map((it) =>
-          kind === 'live' ? (
-            <ChannelCard key={it.id} item={it} active={playing === it.id} onClick={() => open(it)} />
-          ) : (
-            <PosterCard key={it.id} item={it} onClick={() => open(it)} />
-          ),
-        )}
+        {grid}
       </div>
       <div ref={sentinel} style={{ height: 1 }} />
       {loading && items.length === 0 && <SkeletonGrid kind={kind === 'live' ? 'channel' : 'poster'} count={kind === 'live' ? 12 : 18} />}
       {loading && items.length > 0 && <Spinner />}
-      {error && <ErrorBox message={error} onRetry={() => setReload((r) => r + 1)} />}
-      {!loading && !error && total === 0 && <p className="muted center pad">No hay nada aquí.</p>}
+      {error && <ErrorBox message={error} onRetry={() => (items.length ? load(items.length) : setReload((r) => r + 1))} />}
+      {!loading && !error && total === 0 && (
+        <div className="empty">
+          <p className="muted">{debounced ? `Nada coincide con «${debounced}».` : nf ? 'Nada coincide con estos filtros.' : 'No hay nada aquí.'}</p>
+          {(debounced || nf > 0) && (
+            <button
+              className="btn small"
+              onClick={() => {
+                setFilter('')
+                if (nf) store.setFilters(kind, null)
+              }}
+            >
+              {nf ? 'Quitar filtros' : 'Borrar búsqueda'}
+            </button>
+          )}
+        </div>
+      )}
 
       {fsheet && (
         <FilterSheet

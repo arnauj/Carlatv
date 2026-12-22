@@ -14,7 +14,12 @@ const BEFORE = 3 * 3600 // horas hacia atrás
 const AFTER = 12 * 3600
 const NAME_W = 112
 
+const TTL = 30 * 60 * 1000
 const cache = new Map<string, { at: number; list: EpgEntry[] }>()
+const cached = (key: string) => {
+  const c = cache.get(key)
+  return c && Date.now() - c.at < TTL ? c.list : null
+}
 const hour = new Intl.DateTimeFormat('es-ES', { hour: '2-digit', minute: '2-digit' })
 const hhmm = (ts: number) => hour.format(new Date(ts * 1000))
 
@@ -39,7 +44,7 @@ function enqueue(job: () => Promise<void>) {
 
 function useGuide(pid: string, id: number, el: React.RefObject<HTMLElement | null>) {
   const key = `${pid}:${id}`
-  const [list, setList] = useState<EpgEntry[] | null>(() => cache.get(key)?.list ?? null)
+  const [list, setList] = useState<EpgEntry[] | null>(() => cached(key))
   useEffect(() => {
     if (list) return
     const node = el.current
@@ -49,15 +54,13 @@ function useGuide(pid: string, id: number, el: React.RefObject<HTMLElement | nul
       (es) => {
         if (!es[0].isIntersecting) return
         io.disconnect()
-        enqueue(() =>
-          api
-            .guide(pid, id)
-            .catch(() => [] as EpgEntry[])
-            .then((l) => {
-              cache.set(key, { at: Date.now(), list: l })
-              if (!off) setList(l)
-            }),
-        )
+        enqueue(async () => {
+          if (off) return // la guía se cerró antes de llegar su turno
+          const l = await api.guide(pid, id).catch(() => null)
+          // los fallos no se guardan: al volver a abrir la guía se pide otra vez
+          if (l) cache.set(key, { at: Date.now(), list: l })
+          if (!off) setList(l ?? [])
+        })
       },
       { rootMargin: '300px 0px' },
     )

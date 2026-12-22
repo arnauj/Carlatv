@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from 'react'
 import { api, type EpgEntry } from './api'
 
 const TTL = 15 * 60 * 1000
-const cache = new Map<string, { at: number; list: EpgEntry[] }>()
+/** tras un fallo se vuelve a preguntar antes */
+const TTL_FAIL = 60 * 1000
+const cache = new Map<string, { until: number; list: EpgEntry[] }>()
 const waiting = new Map<string, (() => void)[]>()
 const queue: { pid: string; id: number; key: string }[] = []
 let running = 0
@@ -15,9 +17,12 @@ function pump() {
     running++
     api
       .epg(job.pid, job.id)
-      .catch(() => [] as EpgEntry[])
-      .then((list) => {
-        cache.set(job.key, { at: Date.now(), list })
+      .then(
+        (list) => ({ list, ttl: TTL }),
+        () => ({ list: cache.get(job.key)?.list ?? [], ttl: TTL_FAIL }),
+      )
+      .then(({ list, ttl }) => {
+        cache.set(job.key, { until: Date.now() + ttl, list })
         waiting.get(job.key)?.forEach((f) => f())
         waiting.delete(job.key)
       })
@@ -31,7 +36,7 @@ function pump() {
 function request(pid: string, id: number, done: () => void) {
   const key = `${pid}:${id}`
   const c = cache.get(key)
-  if (c && Date.now() - c.at < TTL) return done()
+  if (c && Date.now() < c.until) return done()
   const w = waiting.get(key)
   if (w) return void w.push(done)
   waiting.set(key, [done])
@@ -63,16 +68,19 @@ export function useNowNext(pid: string, id: number, enabled: boolean) {
     const el = ref.current
     if (!enabled || !el) return
     let alive = true
+    let seen = false
+    const load = () => request(pid, id, () => alive && bump((n) => n + 1))
     const io = new IntersectionObserver(
       (es) => {
-        if (es[0].isIntersecting) request(pid, id, () => alive && bump((n) => n + 1))
+        seen = es[es.length - 1].isIntersecting
+        if (seen) load()
         else forget(pid, id)
       },
       { rootMargin: '200px' },
     )
     io.observe(el)
-    // el programa cambia: repintamos cada minuto
-    const t = setInterval(() => bump((n) => n + 1), 60000)
+    // el programa cambia: repintamos cada minuto lo que se ve (y renovamos lo caducado)
+    const t = setInterval(() => seen && !document.hidden && load(), 60000)
     return () => {
       alive = false
       io.disconnect()

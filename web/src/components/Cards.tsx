@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { cleanTitle, type Item } from '../api'
 import { Icon } from './Icon'
+import { useSheet } from './useSheet'
 import { Ctx } from '../ctx'
 import { useNowNext } from '../epgCache'
 import { cachedCheck, isIOSDevice, onLiveCheck } from '../liveCheck'
@@ -157,6 +158,7 @@ export function ActionSheet({
   actions: { label: string; danger?: boolean; onClick: () => void }[]
   onClose: () => void
 }) {
+  useSheet(onClose)
   return createPortal(
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="action-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={title}>
@@ -332,20 +334,41 @@ export function ChannelRow({
 }
 
 export function Row({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
+  const scroller = useRef<HTMLDivElement>(null)
+  const [overflows, setOverflows] = useState(false)
+  useEffect(() => {
+    const el = scroller.current
+    if (el) setOverflows(el.scrollWidth > el.clientWidth + 4)
+  }, [children])
+  const page = (dir: 1 | -1) => {
+    const el = scroller.current
+    el?.scrollBy({ left: dir * el.clientWidth * 0.8, behavior: 'smooth' })
+  }
   return (
     <section className="row">
       <div className="row-head">
         <h2>{title}</h2>
         {action}
+        {/* con ratón no se puede deslizar: flechas (ocultas en móvil y tele) */}
+        <div className="row-arrows" hidden={!overflows}>
+          <button className="icon-btn small" tabIndex={-1} onClick={() => page(-1)} aria-label={`${title}: anteriores`}>
+            <Icon name="chevronLeft" size={18} />
+          </button>
+          <button className="icon-btn small" tabIndex={-1} onClick={() => page(1)} aria-label={`${title}: siguientes`}>
+            <Icon name="chevronRight" size={18} />
+          </button>
+        </div>
       </div>
-      <div className="row-scroll">{children}</div>
+      <div className="row-scroll" ref={scroller}>
+        {children}
+      </div>
     </section>
   )
 }
 
 export function Spinner({ label }: { label?: string }) {
   return (
-    <div className="spinner-wrap">
+    <div className="spinner-wrap" role="status" aria-label={label ?? 'Cargando'}>
       <div className="spinner" />
       {label && <p>{label}</p>}
     </div>
@@ -354,7 +377,7 @@ export function Spinner({ label }: { label?: string }) {
 
 export function ErrorBox({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
-    <div className="error-box">
+    <div className="error-box" role="alert">
       <p>{message}</p>
       {onRetry && (
         <button className="btn" onClick={onRetry}>

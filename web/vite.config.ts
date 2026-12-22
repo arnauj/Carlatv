@@ -12,7 +12,14 @@ export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(version) },
   worker: { format: 'es' },
   // también para el navegador de las Smart TV (Samsung 2021+ ≈ Chromium 85-94)
-  build: { target: ['es2020', 'chrome85', 'safari15', 'firefox91'] },
+  build: {
+    target: ['es2020', 'chrome85', 'safari15', 'firefox91'],
+    chunkSizeWarningLimit: 600, // hls.js, que solo se carga donde hace falta
+    // React cambia poco: aparte, las actualizaciones de la app pesan menos
+    rolldownOptions: {
+      output: { codeSplitting: { groups: [{ name: 'react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ }] } },
+    },
+  },
   plugins: [
     react(),
     VitePWA({

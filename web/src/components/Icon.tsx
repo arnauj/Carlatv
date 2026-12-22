@@ -30,6 +30,7 @@ const paths: Record<string, string> = {
   pip: 'M3 5h18v14H3zM12 12h7v5h-7z',
   chevronUp: 'M6 15l6-6 6 6',
   chevronDown: 'm6 9 6 6 6-6',
+  chevronLeft: 'm15 6-6 6 6 6',
   chevronRight: 'm9 6 6 6-6 6',
   check: 'M5 12.5 10 17 19 7',
   trash: 'M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3',

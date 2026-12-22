@@ -5,28 +5,49 @@ import { ErrorBox, PosterCard, Row, Spinner, Thumb } from '../components/Cards'
 import { castPhotos, initials, splitCast, youtubeId } from '../people'
 import { seenSeries } from '../follows'
 import { Icon } from '../components/Icon'
+import { useSheet } from '../components/useSheet'
 import { useApp } from '../ctx'
 import { back, go } from '../router'
 import { itemKey, store, useStore } from '../store'
 import { episodeRequest, planSeries, shortEpTitle } from '../seriesPlan'
 
-function useLoad<T>(fn: () => Promise<T>, deps: unknown[]) {
-  const [data, setData] = useState<T | null>(null)
+/** Fichas vistas hace poco: volver atrás es inmediato. */
+const recent = new Map<string, { at: number; data: unknown }>()
+const RECENT_MS = 10 * 60 * 1000
+function recall<T>(key: string): T | null {
+  const c = recent.get(key)
+  return c && Date.now() - c.at < RECENT_MS ? (c.data as T) : null
+}
+function keep(key: string, data: unknown) {
+  recent.delete(key)
+  recent.set(key, { at: Date.now(), data })
+  if (recent.size > 40) recent.delete(recent.keys().next().value!)
+}
+
+/** `key` identifica la ficha; el componente se monta de nuevo al cambiar de título. */
+function useLoad<T>(key: string, fn: () => Promise<T>) {
+  const [data, setData] = useState<T | null>(() => recall<T>(key))
   const [error, setError] = useState<string | null>(null)
   const [n, setN] = useState(0)
   useEffect(() => {
+    if (recall(key)) return
     let off = false
-    setData(null)
-    setError(null)
     fn()
-      .then((d) => !off && setData(d))
+      .then((d) => {
+        keep(key, d)
+        if (!off) setData(d)
+      })
       .catch((e) => !off && setError(e.message))
     return () => {
       off = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, n])
-  return { data, error, retry: () => setN((x) => x + 1) }
+  }, [key, n])
+  const retry = () => {
+    setError(null)
+    setN((x) => x + 1)
+  }
+  return { data, error, retry }
 }
 
 function Hero({ info, children }: { info: MovieInfo | SeriesInfo; children: React.ReactNode }) {
@@ -100,9 +121,10 @@ function Cast({ cast }: { cast: string | null }) {
 }
 
 function Trailer({ id, onClose }: { id: string; onClose: () => void }) {
+  useSheet(onClose)
   return createPortal(
     <div className="trailer-backdrop" onClick={onClose}>
-      <div className="trailer-box" onClick={(e) => e.stopPropagation()}>
+      <div className="trailer-box" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Tráiler">
         <button className="icon-btn glass trailer-close" onClick={onClose} aria-label="Cerrar">
           <Icon name="close" />
         </button>
@@ -176,7 +198,8 @@ function FavButton({ kind, id, name, icon }: { kind: 'movie' | 'series'; id: num
   return (
     <button
       className={`icon-btn glass ${fav ? 'accent' : ''}`}
-      aria-label="Favorito"
+      aria-label={fav ? 'Quitar de Mi lista' : 'Añadir a Mi lista'}
+      aria-pressed={fav}
       onClick={() => store.toggleFavorite(pid, { kind, id, name, icon })}
     >
       <Icon name="heart" fill={fav} />
@@ -186,7 +209,7 @@ function FavButton({ kind, id, name, icon }: { kind: 'movie' | 'series'; id: num
 
 export function MovieDetail({ id }: { id: number }) {
   const { pid, play } = useApp()
-  const { data, error, retry } = useLoad(() => api.movie(pid, id), [pid, id])
+  const { data, error, retry } = useLoad(`movie:${pid}:${id}`, () => api.movie(pid, id))
   const saved = useStore((s) => s.progress[pid]?.[itemKey('movie', id)])
 
   return (
@@ -248,7 +271,7 @@ export function MovieDetail({ id }: { id: number }) {
 
 export function SeriesDetail({ id }: { id: number }) {
   const { pid, play } = useApp()
-  const { data, error, retry } = useLoad(() => api.series(pid, id), [pid, id])
+  const { data, error, retry } = useLoad(`series:${pid}:${id}`, () => api.series(pid, id))
   const progress = useStore((s) => s.progress[pid])
   const watched = useStore((s) => s.watched[pid])
   const [season, setSeason] = useState<number | null>(null)

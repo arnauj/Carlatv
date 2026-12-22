@@ -173,13 +173,33 @@ const listeners = new Set<() => void>()
 function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
   const p = typeof patch === 'function' ? patch(state) : patch
   state = { ...state, ...p }
+  // varios cambios seguidos (marcar una temporada entera) se guardan de una vez
+  if (!saving) {
+    saving = true
+    queueMicrotask(persist)
+  }
+  listeners.forEach((l) => l())
+}
+
+let saving = false
+function persist() {
+  saving = false
   try {
     localStorage.setItem(KEY, JSON.stringify(state))
   } catch {
     /* almacenamiento lleno */
   }
-  listeners.forEach((l) => l())
 }
+
+// la app abierta en otra pestaña: tomamos sus cambios para no pisarlos al
+// guardar (la lista activa de esta pestaña no cambia)
+window.addEventListener('storage', (e) => {
+  if (e.key !== KEY || !e.newValue) return
+  const next = load()
+  const keep = next.playlists.some((p) => p.localId === state.active)
+  state = { ...next, active: keep ? state.active : next.active }
+  listeners.forEach((l) => l())
+})
 
 const subscribe = (l: () => void) => {
   listeners.add(l)
