@@ -1,4 +1,4 @@
-import Hls from 'hls.js'
+import type Hls from 'hls.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, cleanTitle, formatTime, type EpgEntry, type Item } from '../api'
 import { useApp, type ChannelRef, type PlayRequest } from '../ctx'
@@ -41,6 +41,16 @@ if ('WebKitPlaybackTargetAvailabilityEvent' in window) probeHls()
 
 const isIOS =
   /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+// el iPhone reproduce HLS por sí mismo: hls.js solo se descarga donde se usa
+let hlsLib: Promise<typeof Hls> | null = null
+const loadHls = () =>
+  (hlsLib ??= import('hls.js').then(
+    (m) => m.default,
+    (e) => {
+      hlsLib = null // sin red: que se pueda reintentar
+      throw e
+    },
+  ))
 const nativeHls = () => document.createElement('video').canPlayType('application/vnd.apple.mpegurl') !== ''
 
 /** Formatos que el navegador suele reproducir directamente. */
@@ -399,7 +409,18 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     const attach = (src: string, isHls: boolean, seek: number) => {
       currentSrc = src
       // Safari (iPhone/iPad) reproduce HLS de forma nativa; en el resto usamos hls.js
-      if (isHls && Hls.isSupported() && !(isIOS && nativeHls())) {
+      if (!isHls || (isIOS && nativeHls())) return attachWith(null, src, seek)
+      loadHls().then(
+        (H) => !cancelled && attachWith(H.isSupported() ? H : null, src, seek),
+        () => {
+          if (cancelled) return
+          setError('No se pudo cargar el reproductor. Comprueba la conexión y pulsa Reintentar.')
+          setWaiting(false)
+        },
+      )
+    }
+    const attachWith = (Hls: Awaited<ReturnType<typeof loadHls>> | null, src: string, seek: number) => {
+      if (Hls) {
         const h = new Hls({
           lowLatencyMode: false,
           backBufferLength: 30,
@@ -798,10 +819,19 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   // EPG de canales
   useEffect(() => {
     if (!live) return
-    api
-      .epg(pid, req.id)
-      .then(setEpg)
-      .catch(() => setEpg([]))
+    let off = false
+    const load = () =>
+      api
+        .epg(pid, req.id)
+        .then((l) => !off && setEpg(l))
+        .catch(() => {}) // seguimos con lo que hubiera
+    load()
+    // el proveedor solo da los próximos programas: se renueva si se deja puesto
+    const t = setInterval(load, 20 * 60 * 1000)
+    return () => {
+      off = true
+      clearInterval(t)
+    }
   }, [pid, live, req.id])
 
   // ---------- progreso ----------
@@ -907,7 +937,9 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   // teclado (escritorio) y mando de la tele
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return // atajos del navegador
       const a = document.activeElement
+      if (a instanceof HTMLInputElement && e.key.length === 1) return // escribiendo (código de la tele)
       // con un botón del reproductor seleccionado, OK lo pulsa
       const onControl = !!a && a !== document.body && !!wrap.current?.contains(a) && a !== wrap.current
       if (e.key === ' ' || e.key === 'k' || isKey(e, KEY.playPause) || (isTv && e.key === 'Enter' && !onControl)) {

@@ -52,6 +52,10 @@ export interface Backend {
   /** ¿Puede re-empaquetar vídeo (ffmpeg)? */
   canTranscode: boolean
   register(c: Creds): Promise<{ id: string; account: Account }>
+  /** Abre una lista ya usada en este dispositivo sin esperar al proveedor (null = hay que registrarla). */
+  resume?(c: Creds): Promise<string | null>
+  /** Borra lo guardado de una lista eliminada. */
+  forget?(pid: string): void
   account(pid: string): Promise<Account>
   categories(pid: string, kind: Kind, refresh?: boolean): Promise<{ total: number; categories: Category[] }>
   items(pid: string, kind: Kind, q: ItemsQuery): Promise<Page>
@@ -100,6 +104,8 @@ export const api: Backend = {
     return cur().canTranscode
   },
   register: (c) => cur().register(c),
+  resume: (c) => cur().resume?.(c) ?? Promise.resolve(null),
+  forget: (pid) => cur().forget?.(pid),
   account: (pid) => cur().account(pid),
   categories: (pid, k, r) => cur().categories(pid, k, r),
   items: (pid, k, q) => cur().items(pid, k, q),

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, cleanTitle, type Item } from '../api'
 import type { HomeRow } from '../backend'
-import { ActionSheet, ChannelTile, PosterCard, RankCard, Row, SkeletonRow } from '../components/Cards'
+import { ActionSheet, ChannelTile, ErrorBox, PosterCard, RankCard, Row, SkeletonRow } from '../components/Cards'
 import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
 import { go } from '../router'
@@ -26,19 +26,31 @@ export function Home({ visible }: { visible: boolean }) {
   const [series, setSeries] = useState<Item[]>([])
   const [extra, setExtra] = useState<HomeRow[] | null>(null)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     if (!visible) return
+    // al cambiar de lista o idioma, las respuestas anteriores ya no valen
+    let off = false
     Promise.allSettled([
-      api.items(pid, 'movie', { sort: 'added', limit: 20, lang: lang || undefined }).then((p) => setMovies(p.items)),
-      api.items(pid, 'series', { sort: 'added', limit: 20, lang: lang || undefined }).then((p) => setSeries(p.items)),
-    ]).then(() => setLoading(false))
+      api.items(pid, 'movie', { sort: 'added', limit: 20, lang: lang || undefined }).then((p) => !off && setMovies(p.items)),
+      api.items(pid, 'series', { sort: 'added', limit: 20, lang: lang || undefined }).then((p) => !off && setSeries(p.items)),
+    ]).then((rs) => {
+      if (off) return
+      setLoading(false)
+      const bad = rs.filter((r) => r.status === 'rejected')
+      setError(bad.length === rs.length ? (bad[0].reason as Error).message : null)
+    })
     // top 10 y novedades por plataforma: necesitan los catálogos completos
-    api.home(pid, lang || undefined).then(setExtra, () => setExtra([]))
+    api.home(pid, lang || undefined).then((r) => !off && setExtra(r), () => !off && setExtra([]))
     // series de «Mi lista»: ¿hay episodios nuevos?
     const t = setTimeout(() => checkFollows(pid), 4000)
-    return () => clearTimeout(t)
-  }, [pid, lang, visible])
+    return () => {
+      off = true
+      clearTimeout(t)
+    }
+  }, [pid, lang, visible, attempt])
 
   const openItem = (m: Item) => go(m.kind === 'series' ? { name: 'show', id: m.id } : { name: 'movie', id: m.id })
 
@@ -263,6 +275,16 @@ export function Home({ visible }: { visible: boolean }) {
         </>
       )}
       {!loading && extra === null && <SkeletonRow />}
+      {error && !movies.length && !series.length && (
+        <ErrorBox
+          message={error}
+          onRetry={() => {
+            setError(null)
+            setLoading(true)
+            setAttempt((n) => n + 1)
+          }}
+        />
+      )}
 
       {menu && (
         <ActionSheet

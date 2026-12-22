@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type { Category } from '../api'
 import { Icon } from './Icon'
 import { useFitViewport } from './useFitViewport'
+import { useSheet } from './useSheet'
 
 const norm = (s: string) =>
   s
@@ -46,6 +47,7 @@ export function CategorySheet({
   onSelect: (id: string | null) => void
   onClose: () => void
 }) {
+  useSheet(onClose)
   const [q, setQ] = useState('')
   const [onlyLang, setOnlyLang] = useState(!!lang)
   const list = useMemo(() => {
@@ -71,7 +73,7 @@ export function CategorySheet({
         <div className="sheet-tools">
           <div className="search-field">
             <Icon name="search" size={18} />
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar categoría" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar categoría" aria-label="Buscar categoría" />
           </div>
           {lang && (
             <button className={`chip ${onlyLang ? 'on' : ''}`} onClick={() => setOnlyLang(!onlyLang)}>

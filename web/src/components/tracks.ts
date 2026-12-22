@@ -1,6 +1,6 @@
 // Pistas de audio y subtítulos: misma interfaz para los tres modos del
 // reproductor (.mkv convertido aquí, vídeo nativo y hls.js).
-import Hls from 'hls.js'
+import type Hls from 'hls.js'
 import { langCode } from '../mkv/player'
 
 export interface TrackOpt {

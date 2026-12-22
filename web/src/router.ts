@@ -32,9 +32,9 @@ export function parse(hash: string): Route {
     case 'playlist':
       return { name: 'playlist', id: b }
     case 'pelicula':
-      return { name: 'movie', id: Number(b) }
+      return Number(b) > 0 ? { name: 'movie', id: Number(b) } : { name: 'movies' }
     case 'serie':
-      return { name: 'show', id: Number(b) }
+      return Number(b) > 0 ? { name: 'show', id: Number(b) } : { name: 'series' }
     case 'guia':
       return { name: 'guide' }
     case 'receptor':

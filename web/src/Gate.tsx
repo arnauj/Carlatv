@@ -31,7 +31,7 @@ export function Gate() {
   useEffect(() => {
     let off = false
     setState({ s: 'checking' })
-    const useDirect = () => {
+    const goDirect = () => {
       direct ??= new DirectBackend()
       setBackend(direct)
       if (!off) setState({ s: 'ready', key: 'direct' })
@@ -46,10 +46,11 @@ export function Gate() {
       } catch (e) {
         if (off) return
         if (explicit) setState({ s: 'offline', base, message: (e as Error).message })
-        else useDirect()
+        else goDirect()
       }
     }
     if (server.url) tryServer(server.url, true)
+    else if (location.hostname.endsWith('.github.io')) goDirect() // aquí nunca hay servidor
     else tryServer('', false)
     return () => {
       off = true

@@ -4,10 +4,14 @@
 // a las consultas de paginación y búsqueda.
 
 import type { Kind } from '../api'
+import { fetchJson } from '../net'
 import { buildCatalog, filterItems, genreCounts, genresOf, homeRows, ratingCounts, similarItems, versionsOf, yearCounts, search, sortItems, toItem, type Catalog, type CItem } from './core'
 import { imageUrl } from './images'
 
 const TTL = 6 * 3600 * 1000
+/** si falla la renovación en segundo plano, cuánto esperar para repetirla */
+const RETRY = 10 * 60 * 1000
+const VERSION = 'v4' // v4: archivo de TV
 
 interface Creds {
   base: string
@@ -21,7 +25,7 @@ const ACTIONS: Record<Kind, [string, string]> = {
   series: ['get_series_categories', 'get_series'],
 }
 
-const memory = new Map<string, Catalog>()
+const memory = new Map<string, { catalog: Catalog; at: number; tried: number }>()
 const inflight = new Map<string, Promise<Catalog>>()
 
 // ---------- IndexedDB ----------
@@ -57,6 +61,18 @@ async function idbPut(key: string, catalog: Catalog) {
   }
 }
 
+/** Borra catálogos: los de una lista, o los de formatos antiguos que solo ocupan sitio. */
+async function idbDelete(match: (key: string) => boolean) {
+  try {
+    const st = (await db()).transaction('catalogs', 'readwrite').objectStore('catalogs')
+    const r = st.getAllKeys()
+    r.onsuccess = () => r.result.forEach((k) => match(String(k)) && st.delete(k))
+  } catch {
+    /* sin IndexedDB no hay nada que borrar */
+  }
+}
+idbDelete((k) => !k.endsWith(`:${VERSION}`))
+
 // ---------- descarga ----------
 
 async function apiGet(c: Creds, action: string) {
@@ -64,35 +80,55 @@ async function apiGet(c: Creds, action: string) {
   u.searchParams.set('username', c.username)
   u.searchParams.set('password', c.password)
   u.searchParams.set('action', action)
-  let r: Response
+  let r: Awaited<ReturnType<typeof fetchJson>>
   try {
-    r = await fetch(u)
-  } catch {
-    throw new Error('No se pudo conectar con el servidor IPTV')
+    // hay paneles que tardan mucho en preparar la lista de películas
+    r = await fetchJson(u, 120000, false)
+  } catch (e) {
+    throw new Error((e as Error).name === 'AbortError' ? 'El servidor IPTV tarda demasiado en responder' : 'No se pudo conectar con el servidor IPTV')
   }
   if (!r.ok) throw new Error(`El servidor IPTV respondió ${r.status}`)
-  return r.json()
+  return r.json().catch(() => {
+    throw new Error('La descarga del catálogo se cortó. Vuelve a intentarlo.')
+  })
 }
 
 async function fetchCatalog(key: string, c: Creds, kind: Kind): Promise<Catalog> {
   const [cats, items] = await Promise.all(ACTIONS[kind].map((a) => apiGet(c, a)))
   const catalog = buildCatalog(kind, cats, items)
-  memory.set(key, catalog)
+  if (!catalog.items.length) {
+    // vacío o con un error del panel: no debe sustituir a un catálogo bueno
+    const prev = memory.get(key)?.catalog ?? (await idbGet(key))?.catalog
+    if (prev?.items.length) throw new Error('El servidor IPTV envió un catálogo vacío')
+    // no se guarda: se volverá a pedir dentro de un rato
+    memory.set(key, { catalog, at: 0, tried: Date.now() })
+    return catalog
+  }
+  memory.set(key, { catalog, at: Date.now(), tried: 0 })
   idbPut(key, catalog)
   return catalog
 }
 
 async function catalog(pid: string, c: Creds, kind: Kind, refresh = false): Promise<Catalog> {
-  const key = `${pid}:${kind}:v4` // v4: archivo de TV
-  if (!refresh && memory.has(key)) return memory.get(key)!
+  const key = `${pid}:${kind}:${VERSION}`
+  const mem = memory.get(key)
+  if (!refresh && mem) {
+    // caducado: lo usamos ya y lo renovamos en segundo plano
+    const now = Date.now()
+    if (now - mem.at > TTL && now - mem.tried > RETRY) {
+      mem.tried = now
+      fetchCatalog(key, c, kind).catch(() => {})
+    }
+    return mem.catalog
+  }
   if (inflight.has(key)) return inflight.get(key)!
   const p = (async () => {
     if (!refresh) {
       const cached = await idbGet(key)
       if (cached) {
-        memory.set(key, cached.catalog)
-        // caducado: lo usamos ya y lo renovamos en segundo plano
-        if (Date.now() - cached.at > TTL) fetchCatalog(key, c, kind).catch(() => {})
+        const stale = Date.now() - cached.at > TTL
+        memory.set(key, { catalog: cached.catalog, at: cached.at, tried: stale ? Date.now() : 0 })
+        if (stale) fetchCatalog(key, c, kind).catch(() => {})
         return cached.catalog
       }
     }
@@ -100,6 +136,23 @@ async function catalog(pid: string, c: Creds, kind: Kind, refresh = false): Prom
   })().finally(() => inflight.delete(key))
   inflight.set(key, p)
   return p
+}
+
+// ---------- resultados recientes ----------
+
+/**
+ * Al desplazarse se piden páginas de la misma lista: guardamos la lista ya
+ * filtrada y ordenada para no repetir el trabajo con decenas de miles de títulos.
+ */
+const views = new WeakMap<Catalog, Map<string, unknown>>()
+function cachedView<T>(cat: Catalog, key: string, make: () => T): T {
+  let m = views.get(cat)
+  if (!m) views.set(cat, (m = new Map()))
+  if (m.has(key)) return m.get(key) as T
+  const v = make()
+  if (m.size >= 6) m.delete(m.keys().next().value!)
+  m.set(key, v)
+  return v
 }
 
 // ---------- RPC ----------
@@ -137,6 +190,7 @@ type Msg =
   | { op: 'home'; pid: string; creds: Creds; lang?: string }
   | { op: 'similar'; pid: string; creds: Creds; kind: Kind; id: number; genre: string | null; year: number | null; lang?: string }
   | { op: 'byIds'; pid: string; creds: Creds; kind: Kind; ids: number[] }
+  | { op: 'forget'; pid: string }
   | { op: 'versions'; pid: string; creds: Creds; kind: Kind; id: number }
 
 async function handle(m: Msg): Promise<unknown> {
@@ -147,8 +201,11 @@ async function handle(m: Msg): Promise<unknown> {
     }
     case 'items': {
       const cat = await catalog(m.pid, m.creds, m.kind)
-      let list = filterItems(cat, m.category, m.lang, m)
-      list = m.q?.trim() ? search(list, m.q) : sortItems(list, m.sort)
+      const key = JSON.stringify(['items', m.category, m.lang, m.q, m.sort, m.genres, m.ratings, m.years])
+      const list = cachedView(cat, key, () => {
+        const l = filterItems(cat, m.category, m.lang, m)
+        return m.q?.trim() ? search(l, m.q) : sortItems(l, m.sort)
+      })
       const offset = m.offset ?? 0
       const limit = Math.min(300, m.limit ?? 60)
       return {
@@ -161,6 +218,12 @@ async function handle(m: Msg): Promise<unknown> {
       const cat = await catalog(m.pid, m.creds, m.kind)
       const list = filterItems(cat, m.category, m.lang)
       return { genres: genreCounts(list), ratings: ratingCounts(list), years: yearCounts(list) }
+    }
+    case 'forget': {
+      const mine = (k: string) => k.startsWith(`${m.pid}:`)
+      for (const k of [...memory.keys()]) if (mine(k)) memory.delete(k)
+      await idbDelete(mine)
+      return null
     }
     case 'home': {
       const [mv, sr] = await Promise.all([catalog(m.pid, m.creds, 'movie'), catalog(m.pid, m.creds, 'series')])

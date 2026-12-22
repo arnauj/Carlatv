@@ -77,6 +77,7 @@ export function Settings() {
           <input
             className="chip-input"
             placeholder="Otro…"
+            aria-label="Otro idioma"
             maxLength={6}
             value={LANGS.includes(settings.lang) ? '' : settings.lang}
             onChange={(e) => store.setSettings({ lang: e.target.value.toUpperCase().trim() })}
@@ -114,7 +115,7 @@ export function Settings() {
         </label>
       </section>
 
-<CatalogSection pid={pid} />
+      <CatalogSection pid={pid} />
 
       {api.mode === 'direct' && <RelaySection />}
 
@@ -423,6 +424,7 @@ export function PlaylistForm({ id, first }: { id?: string; first?: boolean }) {
             className="btn danger wide"
             onClick={() => {
               if (!confirm(`¿Eliminar la lista «${existing.name}»?`)) return
+              if (existing.serverId) api.forget?.(existing.serverId)
               store.removePlaylist(existing.localId)
               go({ name: 'home' })
             }}

@@ -4,6 +4,7 @@ import type { Facets } from '../backend'
 import { NO_FILTERS, type Filters } from '../store'
 import { Icon } from './Icon'
 import { useFitViewport } from './useFitViewport'
+import { useSheet } from './useSheet'
 
 export const SORTS = [
   { id: 'added', label: 'Recientes' },
@@ -48,11 +49,7 @@ export function FilterSheet({
 }) {
   const [f, setF] = useState(value)
   const [s, setS] = useState(sorts.some((o) => o.id === sort) ? sort : sorts[0].id)
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    addEventListener('keydown', k)
-    return () => removeEventListener('keydown', k)
-  }, [onClose])
+  useSheet(onClose)
 
   const backdrop = useRef<HTMLDivElement>(null)
   useFitViewport(backdrop)

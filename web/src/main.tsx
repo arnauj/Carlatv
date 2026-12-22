@@ -1,6 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Gate } from './Gate'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import './styles.css'
 import { startUpdates } from './update'
 import { probeHls } from './hlsBridge'
@@ -13,6 +14,8 @@ if ('WebKitPlaybackTargetAvailabilityEvent' in window) probeHls()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Gate />
+    <ErrorBoundary>
+      <Gate />
+    </ErrorBoundary>
   </StrictMode>,
 )

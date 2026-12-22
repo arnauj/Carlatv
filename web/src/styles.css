@@ -11,6 +11,9 @@
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --tabbar-h: calc(64px + var(--safe-bottom));
+  /* márgenes laterales (en horizontal, fuera de la muesca del iPhone) */
+  --pad-l: max(16px, env(safe-area-inset-left, 0px));
+  --pad-r: max(16px, env(safe-area-inset-right, 0px));
   color-scheme: dark;
   font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -29,6 +32,14 @@ body,
   background: var(--bg);
   color: var(--text);
   overscroll-behavior: none;
+}
+
+@media (min-width: 900px) {
+  :root {
+    --pad-l: 40px;
+    --pad-r: max(40px, env(safe-area-inset-right, 0px));
+    --side-w: calc(220px + env(safe-area-inset-left, 0px));
+  }
 }
 
 body {
@@ -110,7 +121,7 @@ h2 {
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
-  padding: calc(var(--safe-top) + 12px) 16px 32px;
+  padding: calc(var(--safe-top) + 12px) var(--pad-r) 32px var(--pad-l);
   animation: fade 0.18s ease-out;
 }
 
@@ -164,9 +175,12 @@ h2 {
   .tabbar {
     flex-direction: column;
     justify-content: flex-start;
-    width: 220px;
+    width: var(--side-w);
+    flex-shrink: 0;
     height: 100%;
-    padding: 24px 12px;
+    overflow-y: auto;
+    scrollbar-width: none;
+    padding: 24px 12px 24px calc(12px + env(safe-area-inset-left, 0px));
     gap: 4px;
     border-top: 0;
     border-right: 1px solid var(--line);
@@ -182,7 +196,7 @@ h2 {
     margin-top: auto;
   }
   .tabbar button {
-    flex: 0;
+    flex: 0 0 auto;
     flex-direction: row;
     gap: 14px;
     width: 100%;
@@ -197,7 +211,7 @@ h2 {
     background: rgba(229, 72, 77, 0.14);
   }
   .view {
-    padding: 28px 40px 48px;
+    padding: 28px var(--pad-r) 48px var(--pad-l);
   }
 }
 
@@ -218,8 +232,8 @@ h2 {
 .page-head.sticky {
   position: sticky;
   top: calc(-1 * (var(--safe-top) + 12px));
-  margin: calc(-1 * (var(--safe-top) + 12px)) -16px 8px;
-  padding: calc(var(--safe-top) + 12px) 16px 12px;
+  margin: calc(-1 * (var(--safe-top) + 12px)) calc(-1 * var(--pad-r)) 8px calc(-1 * var(--pad-l));
+  padding: calc(var(--safe-top) + 12px) var(--pad-r) 12px var(--pad-l);
   background: linear-gradient(var(--bg) 85%, rgba(11, 11, 15, 0));
   z-index: 5;
 }
@@ -227,8 +241,8 @@ h2 {
 @media (min-width: 900px) {
   .page-head.sticky {
     top: -28px;
-    margin: -28px -40px 8px;
-    padding: 28px 40px 12px;
+    margin: -28px calc(-1 * var(--pad-r)) 8px calc(-1 * var(--pad-l));
+    padding: 28px var(--pad-r) 12px var(--pad-l);
   }
 }
 
@@ -652,15 +666,41 @@ h2 {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
   margin-bottom: 12px;
+}
+.row-head h2 {
+  flex: 1;
+  min-width: 0;
+}
+.row-arrows {
+  display: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .row-arrows {
+    display: flex;
+    gap: 6px;
+  }
+  .row-arrows .icon-btn {
+    background: var(--bg-3);
+    color: var(--muted);
+  }
+  .row-arrows .icon-btn:hover {
+    color: var(--text);
+  }
+}
+html.tv .row-arrows,
+.row-arrows[hidden] {
+  display: none;
 }
 .row-scroll {
   display: flex;
   gap: 12px;
   overflow-x: auto;
   scroll-snap-type: x proximity;
-  margin: 0 -16px;
-  padding: 0 16px 4px;
+  scroll-padding: 0 var(--pad-r) 0 var(--pad-l); /* que las tarjetas no se peguen al borde */
+  margin: 0 calc(-1 * var(--pad-r)) 0 calc(-1 * var(--pad-l));
+  padding: 0 var(--pad-r) 4px var(--pad-l);
   scrollbar-width: none;
 }
 .row-scroll::-webkit-scrollbar {
@@ -718,10 +758,6 @@ h2 {
   white-space: nowrap;
 }
 @media (min-width: 900px) {
-  .row-scroll {
-    margin: 0 -40px;
-    padding: 0 40px 4px;
-  }
   .row-scroll > * {
     flex-basis: 160px;
   }
@@ -756,19 +792,19 @@ h2 {
 .floating-back {
   position: fixed;
   top: calc(var(--safe-top) + 12px);
-  left: 16px;
+  left: var(--pad-l);
   z-index: 6;
 }
 @media (min-width: 900px) {
   .floating-back {
-    left: 240px;
+    left: calc(var(--side-w) + 20px);
   }
 }
 
 .hero {
   position: relative;
-  margin: 0 -16px;
-  padding: calc(var(--safe-top) + 80px) 16px 20px;
+  margin: 0 calc(-1 * var(--pad-r)) 0 calc(-1 * var(--pad-l));
+  padding: calc(var(--safe-top) + 80px) var(--pad-r) 20px var(--pad-l);
   overflow: hidden;
 }
 .hero-bg {
@@ -834,8 +870,7 @@ h2 {
 }
 @media (min-width: 900px) {
   .hero {
-    margin: 0 -40px;
-    padding: 110px 40px 28px;
+    padding: 110px var(--pad-r) 28px var(--pad-l);
   }
   .hero-poster {
     flex-basis: 200px;
@@ -849,6 +884,11 @@ h2 {
     flex-direction: column;
     align-items: flex-start;
   }
+  /* en columna, flex-basis sería la altura y la carátula salía encogida */
+  .hero-poster {
+    flex: none;
+    width: 132px;
+  }
 }
 
 .detail-body {
@@ -857,6 +897,7 @@ h2 {
   gap: 10px;
   align-items: flex-start;
   max-width: 820px;
+  margin-bottom: 26px;
 }
 .plot {
   line-height: 1.55;
@@ -2146,6 +2187,9 @@ h2 {
   border: 1px solid hsl(var(--h) 35% 22%);
   transition: transform 0.15s;
   container-type: inline-size;
+  /* fuera de pantalla no se pinta: las listas de canales son muy largas */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 68px;
 }
 .channel-strip:active {
   transform: scale(0.985);
@@ -2528,7 +2572,7 @@ h2 {
   overflow: hidden;
 }
 .guide .page-head {
-  padding: 0 16px 10px;
+  padding: 0 var(--pad-r) 10px var(--pad-l);
 }
 .guide .page-head h1 {
   font-size: 24px;
@@ -2549,7 +2593,7 @@ h2 {
   overflow: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding-bottom: calc(var(--tabbar-h) + 8px);
+  padding-bottom: 8px; /* la barra de navegación no tapa la guía */
 }
 .g-inner {
   position: relative;
@@ -2610,6 +2654,12 @@ h2 {
   border-radius: 8px;
   overflow: hidden;
   background: var(--bg-3);
+}
+.g-logo .thumb-fallback {
+  font-size: 13px;
+}
+.g-logo .thumb.contain {
+  padding: 3px;
 }
 .g-name {
   flex: 1;
@@ -2868,8 +2918,14 @@ html.tv :is(button, a, input, select, textarea, [tabindex]):focus {
   outline: 4px solid #fff;
   outline-offset: 3px;
   box-shadow: 0 0 0 9px rgba(229, 9, 20, 0.6);
-  position: relative;
   z-index: 2;
+}
+/* los que ya van colocados (guía, volver, saltar intro) conservan su sitio */
+html.tv :is(button, a, input, select, textarea, [tabindex]):not(.g-prog, .g-ch, .floating-back, .skip-intro, .track-close, .trailer-close):focus {
+  position: relative;
+}
+html.tv .g-ch:focus {
+  z-index: 3;
 }
 html.tv input:focus {
   outline-offset: 0;
@@ -2922,4 +2978,75 @@ html.tv .player :is([aria-label='Imagen en imagen'], [aria-label='Pantalla compl
   font-size: 20px;
   letter-spacing: 0.25em;
   text-align: center;
+}
+
+/* ---------- estados y avisos ---------- */
+.form-error {
+  margin: 0;
+  color: #ff9a9d;
+  font-size: 14px;
+}
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 40px 16px;
+  text-align: center;
+}
+.empty p {
+  margin: 0;
+}
+.btn.more {
+  display: flex;
+  margin: 18px auto 0;
+}
+.offline-pill {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--tabbar-h) + 12px);
+  transform: translateX(-50%);
+  z-index: 40;
+  margin: 0;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: #ffd166;
+  color: #1a1400;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none;
+}
+@media (min-width: 900px) {
+  .offline-pill {
+    bottom: 20px;
+  }
+}
+
+/* ---------- accesibilidad ---------- */
+/* con teclado se ve dónde está el foco (con el dedo o el ratón no aparece) */
+html:not(.tv) :is(button, a, input[type='checkbox'], [tabindex]):focus-visible {
+  outline: 2px solid var(--accent-2);
+  outline-offset: 2px;
+}
+.search-field:focus-within {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .view,
+  .sheet,
+  .sheet-backdrop,
+  .action-sheet,
+  .player,
+  .skel-box,
+  .skel-line,
+  .g-loading {
+    animation: none !important;
+  }
 }

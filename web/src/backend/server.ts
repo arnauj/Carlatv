@@ -146,9 +146,17 @@ export class ServerBackend implements Backend {
   // ---------- acceso ----------
 
   static async health(base: string, token: string | null) {
+    // sin límite, un servidor apagado dejaría la app en la pantalla de carga
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), base ? 10000 : 5000)
     const r = await fetch(`${base.replace(/\/+$/, '')}/api/health`, {
       headers: token ? { authorization: `Bearer ${token}` } : {},
+      signal: ctrl.signal,
     })
+      .catch(() => {
+        throw new Error('no responde')
+      })
+      .finally(() => clearTimeout(timer))
     if (!r.ok) throw new Error(`Error ${r.status}`)
     const h = await r.json()
     if (typeof h?.ffmpeg !== 'boolean') throw new Error('No es un servidor CarlaTV')

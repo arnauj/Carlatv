@@ -1,4 +1,5 @@
 import { getState } from '../store'
+import { fetchJson } from '../net'
 import { ApiError, type Account, type Item, type Kind } from '../api'
 import { epg, movieInfo, seriesInfo, vNum, vStr, type HomeRow } from './core'
 import { imageUrl } from './images'
@@ -24,6 +25,28 @@ export function relayUrl(url: string): string {
   return `${r.url}/p?k=${encodeURIComponent(r.key)}&u=${encodeURIComponent(url)}`
 }
 
+// Dirección que funcionó (http o https) y zona horaria de cada lista: permite
+// abrir la app al instante con el catálogo guardado. No contiene credenciales.
+const KNOWN = 'carlatv:conn'
+type Known = Record<string, { base: string; tz?: string }>
+function known(): Known {
+  try {
+    return (JSON.parse(localStorage.getItem(KNOWN) ?? '{}') as Known) ?? {}
+  } catch {
+    return {}
+  }
+}
+function remember(id: string, v: { base: string; tz?: string } | null) {
+  const all = known()
+  if (v) all[id] = v
+  else delete all[id]
+  try {
+    localStorage.setItem(KNOWN, JSON.stringify(all))
+  } catch {
+    /* almacenamiento lleno */
+  }
+}
+
 function candidates(url: string): string[] {
   const base = normalizeServerUrl(url)
   if (location.protocol !== 'https:' || base.startsWith('https://')) return [base]
@@ -38,25 +61,36 @@ export class DirectBackend implements Backend {
   mode = 'direct' as const
   canTranscode = false
   private conns = new Map<string, Conn>()
-  private worker: Worker
+  private worker: Worker | null = null
   private seq = 0
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
 
-  constructor() {
-    this.worker = new Worker(new URL('./catalog.worker.ts', import.meta.url), { type: 'module' })
-    this.worker.onmessage = (e: MessageEvent<{ id: number; ok: boolean; data?: unknown; error?: string }>) => {
+  private spawn(): Worker {
+    const w = new Worker(new URL('./catalog.worker.ts', import.meta.url), { type: 'module' })
+    w.onmessage = (e: MessageEvent<{ id: number; ok: boolean; data?: unknown; error?: string }>) => {
       const p = this.pending.get(e.data.id)
       if (!p) return
       this.pending.delete(e.data.id)
       if (e.data.ok) p.resolve(e.data.data)
       else p.reject(new ApiError(502, e.data.error ?? 'Error'))
     }
+    // el worker no arrancó o murió (p. ej. sin memoria): avisamos a quien espera
+    // y el siguiente intento crea uno nuevo
+    w.onerror = () => {
+      w.terminate()
+      if (this.worker === w) this.worker = null
+      const waiting = [...this.pending.values()]
+      this.pending.clear()
+      waiting.forEach((p) => p.reject(new ApiError(500, 'No se pudo abrir el catálogo. Vuelve a intentarlo.')))
+    }
+    return w
   }
 
   private rpc<T>(msg: Record<string, unknown>): Promise<T> {
     const id = ++this.seq
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject })
+      this.worker ??= this.spawn()
       this.worker.postMessage({ id, msg })
     })
   }
@@ -67,37 +101,49 @@ export class DirectBackend implements Backend {
     return c
   }
 
-  private async call(pid: string, params: Record<string, string>) {
-    const c = this.conn(pid)
+  private call(pid: string, params: Record<string, string>) {
+    return this.request(this.conn(pid), params)
+  }
+
+  // respuesta sin tipo: cada lector (core.ts) comprueba lo que recibe
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async request(c: Conn, params: Record<string, string>): Promise<any> {
     const u = new URL(`${c.base}/player_api.php`)
     u.searchParams.set('username', c.username)
     u.searchParams.set('password', c.password)
     for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v)
-    let r: Response
+    let r: Awaited<ReturnType<typeof fetchJson>>
     try {
-      r = await fetch(u)
-    } catch {
-      throw new ApiError(0, 'No se pudo conectar con el servidor IPTV')
+      r = await fetchJson(u, 25000)
+    } catch (e) {
+      throw new ApiError(0, (e as Error).name === 'AbortError' ? 'El servidor IPTV tarda demasiado en responder' : 'No se pudo conectar con el servidor IPTV')
     }
     if (!r.ok) throw new ApiError(r.status, `El servidor IPTV respondió ${r.status}`)
-    return r.json()
+    try {
+      return await r.json()
+    } catch {
+      throw new ApiError(502, 'El servidor IPTV envió una respuesta no válida')
+    }
   }
 
   async register(c: Creds) {
     const id = await playlistId(c)
     let lastError = 'No se pudo conectar con el servidor IPTV'
     for (const base of candidates(c.url)) {
-      const conn = { base, username: c.username.trim(), password: c.password.trim() }
-      this.conns.set(id, conn)
+      const conn: Conn = { base, username: c.username.trim(), password: c.password.trim() }
       try {
-        const account = await this.account(id)
+        const account = await this.login(conn)
+        this.conns.set(id, conn)
+        remember(id, { base, tz: conn.tz })
         return { id, account }
       } catch (e) {
-        if (e instanceof ApiError && e.status === 401) throw e
+        if (e instanceof ApiError && e.status === 401) {
+          remember(id, null)
+          throw e
+        }
         lastError = (e as Error).message
       }
     }
-    this.conns.delete(id)
     const blocked = location.protocol === 'https:' && normalizeServerUrl(c.url).startsWith('http://')
     throw new ApiError(
       0,
@@ -107,12 +153,29 @@ export class DirectBackend implements Backend {
     )
   }
 
-  async account(pid: string): Promise<Account> {
-    const v = await this.call(pid, {})
+  async resume(c: Creds) {
+    const id = await playlistId(c)
+    const k = known()[id]
+    if (!k || !candidates(c.url).includes(k.base)) return null
+    this.conns.set(id, { ...k, username: c.username.trim(), password: c.password.trim() })
+    return id
+  }
+
+  forget(pid: string) {
+    remember(pid, null)
+    this.rpc({ op: 'forget', pid }).catch(() => {})
+  }
+
+  account(pid: string): Promise<Account> {
+    return this.login(this.conn(pid))
+  }
+
+  private async login(c: Conn): Promise<Account> {
+    const v = await this.request(c, {})
     const info = (v?.user_info ?? {}) as Record<string, unknown>
     if (vNum(info.auth) !== 1) throw new ApiError(401, 'Usuario o contraseña incorrectos')
     const tz = vStr((v?.server_info ?? {}).timezone)
-    if (tz) this.conn(pid).tz = tz
+    if (tz) c.tz = tz
     return {
       status: vStr(info.status),
       exp_date: vNum(info.exp_date),
