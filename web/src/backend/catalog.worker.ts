@@ -109,6 +109,20 @@ async function fetchCatalog(key: string, c: Creds, kind: Kind): Promise<Catalog>
   return catalog
 }
 
+/**
+ * Renueva un catálogo caducado en segundo plano y avisa a la interfaz. Al volver
+ * a la app el móvil puede no tener red todavía: lo reintentamos un par de veces.
+ */
+function renew(pid: string, key: string, c: Creds, kind: Kind, retries = 2) {
+  fetchCatalog(key, c, kind).then(
+    () => self.postMessage({ event: 'catalog', pid }),
+    () => {
+      // si la lista se ha borrado entretanto, no la volvemos a descargar
+      if (retries > 0) setTimeout(() => memory.has(key) && renew(pid, key, c, kind, retries - 1), 30000)
+    },
+  )
+}
+
 async function catalog(pid: string, c: Creds, kind: Kind, refresh = false): Promise<Catalog> {
   const key = `${pid}:${kind}:${VERSION}`
   const mem = memory.get(key)
@@ -117,7 +131,7 @@ async function catalog(pid: string, c: Creds, kind: Kind, refresh = false): Prom
     const now = Date.now()
     if (now - mem.at > TTL && now - mem.tried > RETRY) {
       mem.tried = now
-      fetchCatalog(key, c, kind).catch(() => {})
+      renew(pid, key, c, kind)
     }
     return mem.catalog
   }
@@ -128,7 +142,7 @@ async function catalog(pid: string, c: Creds, kind: Kind, refresh = false): Prom
       if (cached) {
         const stale = Date.now() - cached.at > TTL
         memory.set(key, { catalog: cached.catalog, at: cached.at, tried: stale ? Date.now() : 0 })
-        if (stale) fetchCatalog(key, c, kind).catch(() => {})
+        if (stale) renew(pid, key, c, kind)
         return cached.catalog
       }
     }

@@ -8,6 +8,9 @@ import type { Account, Category, EpgEntry, Item, Kind, MovieInfo, Page, SearchRe
 import type { HomeRow } from './core'
 export type { HomeRow } from './core'
 
+/** Evento de window: se ha renovado un catálogo en segundo plano (detail = id de la lista). */
+export const CATALOG_EVENT = 'carlatv:catalog'
+
 export interface Creds {
   url: string
   username: string

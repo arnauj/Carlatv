@@ -3,7 +3,7 @@ import { fetchJson } from '../net'
 import { ApiError, type Account, type Item, type Kind } from '../api'
 import { epg, movieInfo, seriesInfo, vNum, vStr, type HomeRow } from './core'
 import { imageUrl } from './images'
-import { normalizeServerUrl, playlistId, type Backend, type Creds, type Facets, type SearchOpts } from './index'
+import { normalizeServerUrl, playlistId, CATALOG_EVENT, type Backend, type Creds, type Facets, type SearchOpts } from './index'
 
 interface Conn {
   base: string
@@ -67,7 +67,11 @@ export class DirectBackend implements Backend {
 
   private spawn(): Worker {
     const w = new Worker(new URL('./catalog.worker.ts', import.meta.url), { type: 'module' })
-    w.onmessage = (e: MessageEvent<{ id: number; ok: boolean; data?: unknown; error?: string }>) => {
+    w.onmessage = (e: MessageEvent<{ id: number; ok: boolean; data?: unknown; error?: string; event?: string; pid?: string }>) => {
+      if (e.data.event === 'catalog') {
+        window.dispatchEvent(new CustomEvent(CATALOG_EVENT, { detail: e.data.pid }))
+        return
+      }
       const p = this.pending.get(e.data.id)
       if (!p) return
       this.pending.delete(e.data.id)

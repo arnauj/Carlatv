@@ -417,7 +417,10 @@ function topOf(cat: Catalog, kind: Kind, lang: string | null | undefined, img: (
       !it.cats.every((c) => side.has(c)),
   )
   // la nota sin número de votos engaña (un 10 suele ser de pocos votos): la limitamos
-  const score = (it: CItem) => Math.min(it.rating!, 8.5) * Math.log(1 + (copies.get(it.tmdb!) ?? 1))
+  // y lo recién añadido (o con episodios nuevos) pesa más, para que el top se renueve
+  const now = Date.now() / 1000
+  const recency = (it: CItem) => 0.25 + 0.75 * Math.exp(-Math.max(0, now - it.added) / (30 * 86400))
+  const score = (it: CItem) => Math.min(it.rating!, 8.5) * Math.log(1 + (copies.get(it.tmdb!) ?? 1)) * recency(it)
   return dedupe(cands.sort((a, b) => score(b) - score(a)))
     .slice(0, 10)
     .map((i) => toItem(i, kind, img))

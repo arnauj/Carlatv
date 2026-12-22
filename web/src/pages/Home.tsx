@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, cleanTitle, type Item } from '../api'
-import type { HomeRow } from '../backend'
+import { CATALOG_EVENT, type HomeRow } from '../backend'
 import { ActionSheet, ChannelTile, ErrorBox, PosterCard, RankCard, Row, SkeletonRow } from '../components/Cards'
 import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
@@ -51,6 +51,20 @@ export function Home({ visible }: { visible: boolean }) {
       clearTimeout(t)
     }
   }, [pid, lang, visible, attempt])
+
+  // La app instalada no se recarga al volver a ella: refrescamos Inicio al
+  // recuperarla y cuando termina de renovarse el catálogo en segundo plano.
+  useEffect(() => {
+    const reload = () => setAttempt((n) => n + 1)
+    const onShow = () => document.visibilityState === 'visible' && reload()
+    const onCatalog = (e: Event) => (e as CustomEvent<string>).detail === pid && reload()
+    document.addEventListener('visibilitychange', onShow)
+    window.addEventListener(CATALOG_EVENT, onCatalog)
+    return () => {
+      document.removeEventListener('visibilitychange', onShow)
+      window.removeEventListener(CATALOG_EVENT, onCatalog)
+    }
+  }, [pid])
 
   const openItem = (m: Item) => go(m.kind === 'series' ? { name: 'show', id: m.id } : { name: 'movie', id: m.id })
 
