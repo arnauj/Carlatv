@@ -9,9 +9,10 @@ import { MovieDetail, SeriesDetail } from './pages/Detail'
 import { Home } from './pages/Home'
 import { Search } from './pages/Search'
 import { ReminderToast } from './components/Reminders'
-import { go, useRoute, type Route } from './router'
+import { go, parse, useRoute, type Route } from './router'
 import { store, useActivePlaylist, useStore } from './store'
 import { isTv } from './tv'
+import { takeInterrupted } from './session'
 
 // lo que no hace falta para arrancar se carga aparte
 const loadPlayer = () => import('./components/Player')
@@ -130,6 +131,18 @@ export default function App() {
     window.addEventListener('popstate', on)
     return () => window.removeEventListener('popstate', on)
   }, [])
+
+  // la página se recargó sola a mitad de un vídeo: seguimos donde estaba
+  const restored = useRef(false)
+  useEffect(() => {
+    if (!pid || restored.current || parse(location.hash).name === 'receiver') return
+    restored.current = true
+    const r = takeInterrupted(pid)
+    if (!r) return
+    // la entrada del historial del reproductor sobrevive a la recarga
+    if (history.state?.player) pushed.current = true
+    play(r)
+  }, [pid, play])
 
   // pestañas que mantenemos montadas para conservar scroll y resultados
   const [mounted, setMounted] = useState<Set<TabName>>(new Set())

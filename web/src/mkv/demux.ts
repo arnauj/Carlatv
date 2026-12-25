@@ -54,6 +54,27 @@ export class HttpError extends Error {
   }
 }
 
+/**
+ * Señal que se cancela con la de origen o al pasar `ms`. Sin límite, una
+ * conexión que el proveedor deja colgada bloquearía la descarga para siempre.
+ */
+export function timeLimit(ms: number, parent?: AbortSignal) {
+  const ctrl = new AbortController()
+  const abort = () => ctrl.abort()
+  if (parent?.aborted) abort()
+  parent?.addEventListener('abort', abort, { once: true })
+  const timer = setTimeout(abort, ms)
+  return {
+    signal: ctrl.signal,
+    /** la respuesta ya ha llegado: deja de contar el tiempo (sigue atada a la de origen) */
+    stopClock: () => clearTimeout(timer),
+    done: () => {
+      clearTimeout(timer)
+      parent?.removeEventListener('abort', abort)
+    },
+  }
+}
+
 /** Petición Range. Devuelve la respuesta (para leer en streaming). */
 export async function rangeFetch(url: string, start: number, end: number | null, signal?: AbortSignal) {
   const res = await fetch(url, { headers: { Range: `bytes=${start}-${end ?? ''}` }, signal })
@@ -65,8 +86,8 @@ export async function rangeFetch(url: string, start: number, end: number | null,
   return { res, total: total ? Number(total) : res.status === 200 ? Number(res.headers.get('content-length')) || null : null }
 }
 
-async function readAll(url: string, start: number, len: number): Promise<Uint8Array> {
-  const { res } = await rangeFetch(url, start, start + len - 1)
+async function readAll(url: string, start: number, len: number, signal?: AbortSignal): Promise<Uint8Array> {
+  const { res } = await rangeFetch(url, start, start + len - 1, signal)
   if (res.status === 206) return new Uint8Array(await res.arrayBuffer()).subarray(0, len)
   // 200: el servidor manda el fichero entero; leemos sólo lo necesario
   const reader = res.body!.getReader()
@@ -282,16 +303,16 @@ export async function openMkv(url: string): Promise<MkvInfo> {
 }
 
 /** Índice de puntos de salto: [segundos, posición absoluta del cluster]. */
-export async function loadCues(url: string, info: MkvInfo): Promise<[number, number][]> {
+export async function loadCues(url: string, info: MkvInfo, signal?: AbortSignal): Promise<[number, number][]> {
   if (info.cuesPos === null) return []
   // una sola lectura suele bastar (el índice ocupa unos cientos de KB)
   const first = 512 * 1024
-  const hb = await readAll(url, info.cuesPos, info.size ? Math.min(first, info.size - info.cuesPos) : first)
+  const hb = await readAll(url, info.cuesPos, info.size ? Math.min(first, info.size - info.cuesPos) : first, signal)
   const h = readHeader(hb, 0)
   if (!h || h.id !== ID.Cues || h.size === UNKNOWN) return []
   let b = hb.subarray(h.len, h.len + h.size)
   if (b.length < h.size) {
-    const rest = await readAll(url, info.cuesPos + h.len + b.length, h.size - b.length)
+    const rest = await readAll(url, info.cuesPos + h.len + b.length, h.size - b.length, signal)
     const all = new Uint8Array(b.length + rest.length)
     all.set(b)
     all.set(rest, b.length)
@@ -407,20 +428,14 @@ export class ClusterParser {
         }
         if (h.len + h.size > this.buf.length) return
         const body = this.buf.subarray(h.len, h.len + h.size)
-        if (h.id === ID.Timecode) this.clusterTc = readUint(body, 0, body.length)
-        else if (h.id === ID.SimpleBlock) this.block(body, (body[readVint(body, 0)!.len + 2] & 0x80) !== 0)
-        else {
-          let block: Uint8Array | null = null
-          let ref = false
-          let dur: number | undefined
-          for (const c of children(body, 0, body.length)) {
-            if (c.id === ID.Block) block = body.subarray(c.pos, c.pos + c.size)
-            if (c.id === ID.ReferenceBlock) ref = true
-            if (c.id === ID.BlockDuration) dur = (readUint(body, c.pos, c.size) * this.info.timecodeScale) / 1e9
-          }
-          if (block) this.block(block, !ref, dur)
-        }
+        // el bloque se da por leído antes de analizarlo: uno dañado se pierde,
+        // pero no detiene la película
         this.consume(h.len + h.size)
+        try {
+          this.element(h.id, body)
+        } catch {
+          /* bloque dañado */
+        }
         continue
       }
       if (h.size === UNKNOWN) {
@@ -438,6 +453,22 @@ export class ClusterParser {
         this.buf = new Uint8Array(0)
         return
       }
+    }
+  }
+
+  private element(id: number, body: Uint8Array) {
+    if (id === ID.Timecode) this.clusterTc = readUint(body, 0, body.length)
+    else if (id === ID.SimpleBlock) this.block(body, (body[readVint(body, 0)!.len + 2] & 0x80) !== 0)
+    else {
+      let block: Uint8Array | null = null
+      let ref = false
+      let dur: number | undefined
+      for (const c of children(body, 0, body.length)) {
+        if (c.id === ID.Block) block = body.subarray(c.pos, c.pos + c.size)
+        if (c.id === ID.ReferenceBlock) ref = true
+        if (c.id === ID.BlockDuration) dur = (readUint(body, c.pos, c.size) * this.info.timecodeScale) / 1e9
+      }
+      if (block) this.block(block, !ref, dur)
     }
   }
 
@@ -591,8 +622,9 @@ function scanHead(head: Uint8Array): Omit<MkvInfo, 'size'> | null {
 }
 
 /** Sigue las redirecciones y devuelve la dirección final (sin descargar el fichero). */
-export async function resolveFinal(url: string): Promise<string> {
-  const res = await fetch(url)
+export async function resolveFinal(url: string, signal?: AbortSignal): Promise<string> {
+  const limit = timeLimit(15000, signal)
+  const res = await fetch(url, { signal: limit.signal }).finally(limit.done)
   res.body?.cancel().catch(() => {})
   if (!res.ok) throw new HttpError(res.status, `El servidor respondió ${res.status}`)
   if (res.url) rememberFinal(url, res.url)
