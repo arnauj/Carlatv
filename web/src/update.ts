@@ -26,6 +26,8 @@ function reloadWhenIdle() {
  */
 function recoverMissingChunks() {
   window.addEventListener('vite:preloadError', () => {
+    // a mitad de un vídeo no recargamos: lo que ha fallado no hace falta para seguir viéndolo
+    if ((document.querySelector<HTMLVideoElement>('.player video')?.currentTime ?? 0) > 0) return
     const KEY = 'carlatv:chunkreload'
     try {
       if (!navigator.onLine || Date.now() - Number(sessionStorage.getItem(KEY) ?? 0) < 60000) return

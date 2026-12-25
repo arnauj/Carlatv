@@ -2,7 +2,7 @@
 // lo re-empaqueta a MP4 fragmentado y lo pasa a (Managed)MediaSource.
 // Así funciona en iPhone (iOS 17.1+), donde Safari no abre .mkv.
 
-import { ClusterParser, HttpError, loadCues, openMkv, openMkvStream, rangeFetch, resolveFinal, type MkvInfo, type MkvStream, type Sample, type Track } from './demux'
+import { ClusterParser, HttpError, loadCues, openMkv, openMkvStream, rangeFetch, resolveFinal, timeLimit, type MkvInfo, type MkvStream, type Sample, type Track } from './demux'
 import { fragment, muxTrack, type FragSample, type MuxTrack } from './fmp4'
 import { cachedFinal, dropHead, forgetFinal, getHead, markRangeRefused, putHead, rangeRefused } from './cache'
 
@@ -14,7 +14,27 @@ export const mseAvailable = () => !!MSClass
 
 const AHEAD = 90 // segundos de búfer por delante
 const BEHIND = 30 // segundos que conservamos por detrás
+/** memoria que dejamos ocupar al búfer por delante (un 4K llenaría la del iPhone con 90 s) */
+const AHEAD_BYTES = 120e6
+/** sin recibir nada en este tiempo, la conexión se da por perdida */
+const IDLE = 20000
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** La siguiente parte de la descarga, sin esperar para siempre a una conexión colgada. */
+async function readTimed(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  let timer = 0
+  const limit = new Promise<never>((_, rej) => {
+    timer = window.setTimeout(() => rej(new Error('El proveedor ha dejado de enviar el vídeo.')), IDLE)
+  })
+  try {
+    return await Promise.race([reader.read(), limit])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Fallo al convertir o pasar el vídeo al navegador: repetir la descarga no lo arregla. */
+class MediaFailure extends Error {}
 
 class Lane {
   sb: SourceBuffer | null = null
@@ -24,6 +44,8 @@ class Lane {
   // vídeo
   gop: Sample[] = []
   lastDur = 3750
+  /** instantes de los fotogramas clave ya enviados al búfer (para recortarlo por ahí) */
+  keys: number[] = []
   // audio
   nextDts: number | null = null
   /** muestras vistas (para saber cuándo podemos configurar los búferes) */
@@ -38,7 +60,8 @@ class Lane {
   }
   reset() {
     this.ignore = false
-    this.queue = []
+    // la cabecera va siempre delante: puede que la anterior no llegara a entrar
+    this.queue = this.mux ? [this.mux.init] : []
     this.pending = []
     this.gop = []
     this.nextDts = null
@@ -48,7 +71,8 @@ class Lane {
 export interface MkvPlayerEvents {
   /** duración conocida por la ficha, por si el fichero no la trae */
   durationHint?: number | null
-  onError: (message: string) => void
+  /** `decode`: ha fallado el vídeo en sí (no la conexión) */
+  onError: (message: string, decode?: boolean) => void
   onWarning?: (message: string) => void
   /** lista HLS del mismo vídeo para AirPlay (el Apple TV no abre .mkv) */
   airplayUrl?: string | null
@@ -123,8 +147,6 @@ export class MkvPlayer {
   private url: string
   /** dirección original (la del proveedor, antes de redirigir) */
   private origUrl: string
-  /** ya hemos pedido una dirección nueva tras un fallo (el enlace temporal caduca) */
-  private reresolved = false
   private ev: MkvPlayerEvents
   private ms: MediaSource
   private objectUrl: string
@@ -136,6 +158,8 @@ export class MkvPlayer {
   private ctrl: AbortController | null = null
   private loop: Promise<void> | null = null
   private destroyed = false
+  /** ya se ha avisado de un error: el reproductor montará otra conversión */
+  private failed = false
   private ready = false
   private eof = false
   private started = false
@@ -167,7 +191,7 @@ export class MkvPlayer {
     if (ms > 0) this.ctrl?.abort()
     clearTimeout(this.holdTimer)
     this.holdTimer = window.setTimeout(() => {
-      if (!this.remote && !this.destroyed && !this.wireless()) this.run(this.video.currentTime).catch((e) => this.ev.onError(describe(e)))
+      if (!this.remote && !this.destroyed && !this.wireless()) this.run(this.video.currentTime).catch(this.failWith)
     }, ms)
   }
   private onWireless = () => {
@@ -176,7 +200,7 @@ export class MkvPlayer {
       this.remote = false
       const t = this.video.currentTime
       if (this.ms.readyState === 'closed' || this.video.currentSrc !== this.objectUrl) this.ev.onLocalAgain?.(t)
-      else this.run(t).catch((e) => this.ev.onError(describe(e)))
+      else this.run(t).catch(this.failWith)
     }
   }
   /** salto sin índice: comprobamos dónde hemos caído y afinamos */
@@ -195,13 +219,16 @@ export class MkvPlayer {
     this.video = video
     this.url = url
     this.origUrl = url
-    // al pasar a AirPlay Safari cierra la conversión local: sus errores no cuentan
-    this.ev = { ...ev, onError: (m) => (this.switchedAway() ? this.goRemote() : ev.onError(m)) }
+    this.ev = ev
     this.ms = new MSClass!()
     video.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', this.onWireless)
     this.ms.addEventListener('sourceclose', () => {
-      if (!this.destroyed && this.switchedAway()) this.goRemote()
+      if (this.destroyed) return
+      // el iPhone la cierra también por su cuenta (falta de memoria, un rato en segundo plano…)
+      this.fail('El navegador ha cerrado el vídeo.')
     })
+    const iv = window.setInterval(() => this.checkStall(), 1000)
+    this.cleanup.push(() => clearInterval(iv))
     this.objectUrl = URL.createObjectURL(this.ms)
     if ('ManagedMediaSource' in globalThis && ev.airplayUrl) {
       // Safari reproduce aquí la primera fuente y, al elegir AirPlay, pasa la
@@ -223,6 +250,19 @@ export class MkvPlayer {
     }
   }
 
+  /** Error sin arreglo aquí: se suelta la conexión y se avisa (una sola vez). */
+  private fail(message: string, decode = false) {
+    if (this.destroyed || this.failed) return
+    // al pasar a AirPlay Safari cierra la conversión local: sus errores no cuentan
+    if (this.switchedAway()) return this.goRemote()
+    this.failed = true
+    clearTimeout(this.seekTimer)
+    clearTimeout(this.holdTimer)
+    this.ctrl?.abort()
+    this.ev.onError(message, decode)
+  }
+  private failWith = (e: unknown) => this.fail(describe(e), e instanceof MediaFailure)
+
   async start(at = 0) {
     // ya estaba conectado a un Apple TV: Safari usa directamente la lista HLS
     if (this.ev.airplayUrl && this.wireless()) {
@@ -232,7 +272,7 @@ export class MkvPlayer {
     // si el proveedor no manda nada, avisamos en vez de dejar la rueda girando
     const watchdog = window.setTimeout(() => {
       if (!this.ready && !this.destroyed && !this.remote)
-        this.ev.onError(
+        this.fail(
           'El proveedor no envía el vídeo. Suele pasar si tu única conexión sigue ocupada (otro dispositivo, o una reproducción anterior que no se cerró): espera un minuto y pulsa Reintentar.',
         )
     }, 30000)
@@ -284,7 +324,7 @@ export class MkvPlayer {
           }
         }
       }
-      if (this.destroyed) return this.opened?.reader.cancel().catch(() => {})
+      if (this.destroyed || this.failed) return this.opened?.reader.cancel().catch(() => {})
       if (!(this.info.duration > 0) && this.ev.durationHint) this.info.duration = this.ev.durationHint
       if (this.info.duration > 0) this.ms.duration = this.info.duration
 
@@ -318,7 +358,7 @@ export class MkvPlayer {
       await this.run(at)
     } catch (e) {
       if (this.destroyed) return
-      this.ev.onError(e instanceof TypeError ? await diagnoseBlocked(this.url) : describe(e))
+      this.fail(e instanceof TypeError ? await diagnoseBlocked(this.url) : describe(e))
     }
   }
 
@@ -327,6 +367,8 @@ export class MkvPlayer {
   destroy() {
     this.destroyed = true
     this.cleanup.forEach((f) => f())
+    clearTimeout(this.seekTimer)
+    clearTimeout(this.holdTimer)
     this.video.disableRemotePlayback = false // vuelve a permitir AirPlay en otros vídeos
     this.ctrl?.abort()
     this.video.removeEventListener('seeking', this.onSeeking)
@@ -359,14 +401,24 @@ export class MkvPlayer {
   }
 
   /** El índice del fichero: del móvil si ya lo teníamos; si no, del servidor (y se guarda). */
+  private cueFails = 0
   private ensureCues(): Promise<[number, number][]> {
-    this.cues ??= loadCues(this.url, this.info).then(
-      (c) => {
-        putHead(this.origUrl, this.info, c)
-        return c
-      },
-      () => [] as [number, number][],
-    )
+    if (!this.cues) {
+      const limit = timeLimit(IDLE)
+      this.cues = loadCues(this.url, this.info, limit.signal)
+        .then(
+          (c) => {
+            putHead(this.origUrl, this.info, c)
+            return c
+          },
+          () => {
+            // fallo de red: se vuelve a pedir más adelante (sin insistir siempre)
+            if (++this.cueFails < 3) this.cues = null
+            return [] as [number, number][]
+          },
+        )
+        .finally(limit.done)
+    }
     return this.cues
   }
 
@@ -379,7 +431,8 @@ export class MkvPlayer {
     const final = cachedFinal(this.origUrl)
     if (!final) return
     try {
-      const r = await fetch(final, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' })
+      const limit = timeLimit(8000)
+      const r = await fetch(final, { headers: { Range: 'bytes=0-0' }, cache: 'no-store', signal: limit.signal }).finally(limit.done)
       r.body?.cancel().catch(() => {})
       if (r.status === 206 || r.status === 200) {
         this.url = final
@@ -412,22 +465,35 @@ export class MkvPlayer {
   /** abierto con la cabecera guardada (si falla al empezar, se vuelve a leer del servidor) */
   private fromCache = false
 
+  private runId = 0
   private async run(at: number) {
+    const id = ++this.runId
     this.ctrl?.abort()
-    await this.loop?.catch(() => {})
-    if (this.destroyed || this.remote) return
+    // esperamos a que la anterior suelte la conexión (pero no para siempre)
+    await Promise.race([this.loop?.catch(() => {}), sleep(3000)])
+    // si mientras tanto se ha pedido otra, manda la última: dos a la vez se pisarían
+    if (this.destroyed || this.failed || this.remote || id !== this.runId) return
     const ctrl = new AbortController()
     this.ctrl = ctrl
     this.eof = false
+    this.headPts = 0
+    this.feedStart = 0
+    this.fed = 0
     this.lanes.forEach((l) => l.reset())
-    for (const l of this.lanes) if (l.sb?.updating) l.sb.abort()
+    for (const l of this.lanes)
+      if (l.sb?.updating)
+        try {
+          l.sb.abort()
+        } catch {
+          /* está borrando (no se puede interrumpir): seguirá al terminar */
+        }
 
     if (this.streamMode) {
       this.skipTo = at > 0.5 ? at : null
       this.jumpTo = null
-      this.headPts = 0
-      this.loop = this.feed(this.info.firstCluster, false, ctrl.signal, at).catch((e) => {
-        if (!ctrl.signal.aborted && !this.destroyed) this.ev.onError(describe(e))
+      this.lastData = Date.now()
+      this.loop = this.feedStream(ctrl.signal, at).catch((e) => {
+        if (!ctrl.signal.aborted) this.failWith(e)
       })
       return
     }
@@ -443,124 +509,186 @@ export class MkvPlayer {
         try {
           this.info = await openMkv(this.url)
           this.cues = null
-          setTimeout(() => this.run(at).catch((err) => this.ev.onError(describe(err))), 0)
+          setTimeout(() => this.run(at).catch(this.failWith), 0)
           return
         } catch {
           /* seguimos al error */
         }
       }
-      // el enlace temporal del servidor de vídeo ha caducado: pedimos otro
-      if (this.url !== this.origUrl && !this.reresolved) {
-        this.reresolved = true
-        try {
-          this.url = await resolveFinal(this.origUrl)
-          const t = this.video.currentTime
-          setTimeout(() => this.run(t).catch((err) => this.ev.onError(describe(err))), 0)
-          return
-        } catch {
-          /* seguimos al error */
-        }
-      }
-      this.ev.onError(describe(e))
+      this.failWith(e)
     })
   }
 
-  private async feed(pos: number, sync: boolean, signal: AbortSignal, startAt: number) {
+  /** bytes recibidos y primer instante de vídeo de esta descarga (para estimar cuánto pesa) */
+  private fed = 0
+  private feedStart = 0
+  private lastData = 0
+
+  /** Devuelve la función que analiza cada trozo recibido y lo pasa al búfer. */
+  private taker(pos: number, sync: boolean, startAt: number) {
     const parser = new ClusterParser(this.info, pos, [...this.lanes.map((l) => l.track), ...this.subs], (s) => this.onSample(s), sync)
-    const take = async (value: Uint8Array) => {
-      this.reresolved = false
-      parser.push(value)
-      if (!this.ready) await this.setup()
-      this.pump()
+    return async (value: Uint8Array) => {
+      this.fed += value.length
+      this.lastData = Date.now()
+      try {
+        parser.push(value)
+        if (!this.ready) await this.setup()
+        this.pump()
+      } catch (e) {
+        // no es un corte: volver a pedir los mismos datos no sirve
+        const technical = e instanceof TypeError || e instanceof RangeError || e instanceof DOMException
+        throw new MediaFailure(technical ? 'No se ha podido convertir el vídeo.' : ((e as Error)?.message ?? String(e)))
+      }
       if (this.ready && !this.started) {
         this.started = true
         if (startAt > 0.5) this.video.currentTime = startAt
       }
     }
+  }
 
-    if (this.streamMode) {
-      // sin Range: una sola descarga de principio a fin
+  /** ¿Lo descargado llega al final? Un corte del servidor puede parecer el fin del fichero. */
+  private nearEnd() {
+    const d = this.info.duration
+    return !(d > 0) || this.headPts >= d - Math.max(60, d * 0.03)
+  }
+
+  private streamCuts = 0
+  /** Sin Range: una sola descarga de principio a fin. */
+  private async feedStream(signal: AbortSignal, startAt: number) {
+    let cut: unknown = null
+    try {
       const s = this.opened ?? (await openMkvStream(this.url, signal))
       this.opened = null
       const reader = s.reader
-      let first: Uint8Array | null = s.leftover
-      let got = first?.length ?? 0
-      if (signal.aborted) return void reader.cancel().catch(() => {})
-      signal.addEventListener('abort', () => reader.cancel().catch(() => {}), { once: true })
-      for (;;) {
-        await this.waitForRoom(signal)
-        if (signal.aborted) return
-        const { value, done } = first ? { value: first, done: false } : await reader.read()
-        if (!first && value) got += value.length
-        first = null
-        if (signal.aborted) return
-        if (done) break
-        await take(value)
-      }
-      // ¿se ha cortado antes del final? volvemos a empezar donde íbamos
-      if (this.info.size && got < this.info.size - 4096) {
-        if (!signal.aborted) setTimeout(() => this.run(this.video.currentTime).catch((e) => this.ev.onError(describe(e))), 1000)
-        return
-      }
-    } else {
-      // con Range: tramos cortos. Una descarga larga se queda parada mientras el
-      // búfer está lleno y el servidor acaba cortándola; además el enlace
-      // temporal del servidor de vídeo caduca: en cada tramo podemos renovarlo.
-      const CHUNK = 6 * 1024 * 1024
+      const stop = () => reader.cancel().catch(() => {})
+      if (signal.aborted) return void stop()
+      signal.addEventListener('abort', stop, { once: true })
+      const take = this.taker(s.info.firstCluster, false, startAt)
       const size = this.info.size
-      let p = pos
-      let fails = 0
-      for (;;) {
-        await this.waitForRoom(signal)
-        if (signal.aborted) return
-        if (size && p >= size) break
-        const end = size ? Math.min(size - 1, p + CHUNK - 1) : p + CHUNK - 1
-        let got = 0
+      let first: Uint8Array | null = s.leftover
+      let got = s.info.firstCluster
+      try {
+        for (;;) {
+          await this.waitForRoom(signal)
+          if (signal.aborted) return
+          const { value, done } = first ? { value: first, done: false } : await readTimed(reader)
+          first = null
+          if (signal.aborted) return
+          if (done) break
+          got += value!.length
+          await take(value!)
+          if (this.skipTo === null) this.streamCuts = 0 // ya añade vídeo nuevo
+        }
+      } finally {
+        signal.removeEventListener('abort', stop)
+        stop()
+      }
+      if (size ? got < size - 4096 : !this.nearEnd()) cut = new Error('El proveedor ha cortado el vídeo.')
+    } catch (e) {
+      if (signal.aborted || this.destroyed) return
+      if (e instanceof MediaFailure || !this.ready) throw e
+      cut = e
+    }
+    if (!cut) return this.finish(signal)
+
+    // cortado: hay que volver a bajarlo desde el principio. Esperamos a que haga
+    // falta (en pausa volvería a cortarse) y seguimos donde acaba el búfer.
+    if (++this.streamCuts > 5) throw cut
+    while (!signal.aborted && this.bufferedAhead() > 45) await sleep(500)
+    await sleep(1000 * this.streamCuts)
+    if (signal.aborted || this.destroyed) return
+    this.url = this.origUrl
+    const ahead = this.bufferedAhead()
+    const at = this.video.currentTime + Math.max(0, ahead - 1)
+    setTimeout(() => !signal.aborted && this.run(at).catch(this.failWith), 0)
+  }
+
+  /**
+   * Con Range: tramos cortos. Una descarga larga se queda parada mientras el
+   * búfer está lleno y el servidor acaba cortándola; además el enlace temporal
+   * del servidor de vídeo caduca: en cada tramo podemos renovarlo.
+   */
+  private async feed(pos: number, sync: boolean, signal: AbortSignal, startAt: number) {
+    const CHUNK = 6 * 1024 * 1024
+    const take = this.taker(pos, sync, startAt)
+    let p = pos
+    let fails = 0
+    let failSince = 0
+    /** veces seguidas que el servidor dice que no hay nada más allá de `p` */
+    let beyond = 0
+    for (;;) {
+      await this.waitForRoom(signal)
+      if (signal.aborted) return
+      const size = this.info.size
+      if (size && p >= size) break
+      const end = size ? Math.min(size - 1, p + CHUNK - 1) : p + CHUNK - 1
+      const want = end - p + 1
+      let got = 0
+      let error: unknown = null
+      const limit = timeLimit(IDLE, signal)
+      try {
+        const { res, total } = await rangeFetch(this.url, p, end, limit.signal)
+        limit.stopClock()
+        if (total && !size) this.info.size = total
+        const length = Number(res.headers.get('content-length')) || null
+        const reader = res.body!.getReader()
         try {
-          const { res } = await rangeFetch(this.url, p, end, signal)
-          const reader = res.body!.getReader()
-          const stop = () => reader.cancel().catch(() => {})
-          signal.addEventListener('abort', stop, { once: true })
-          try {
-            for (;;) {
-              const { value, done } = await reader.read()
-              if (signal.aborted) return
-              if (done) break
-              got += value.length
-              p += value.length
-              await take(value)
-            }
-          } finally {
-            signal.removeEventListener('abort', stop)
+          for (;;) {
+            // sin Range el servidor manda el fichero entero: hay que frenarlo aquí
+            if (res.status === 200) await this.waitForRoom(signal)
+            const { value, done } = await readTimed(reader)
+            if (signal.aborted) return
+            if (done) break
+            got += value.length
+            p += value.length
+            await take(value)
           }
-          fails = 0
-          // entre tramos (nunca a la vez: el proveedor sólo admite una conexión)
-          // leemos el índice para que la próxima vez se pueda reanudar al momento
-          if (this.ready && !this.cues && !signal.aborted) await this.ensureCues()
-        } catch (e) {
-          if (signal.aborted || this.destroyed) return
-          // corte o enlace caducado: reintentamos desde donde íbamos
-          if (got > 0) fails = 0 // avanzaba: es un corte, no un fallo
-          if (++fails > 4) throw e
-          if (this.origUrl !== this.url || e instanceof HttpError) {
-            try {
-              this.url = await resolveFinal(this.origUrl)
-            } catch {
-              /* reintentamos con la que teníamos */
-            }
-          }
-          await new Promise((r) => setTimeout(r, 800 * fails))
-          continue
+        } finally {
+          reader.cancel().catch(() => {})
         }
-        if (got === 0) {
-          if (size && p < size && ++fails <= 4) continue
-          break
+        // Safari da por terminada una descarga cortada, sin error: solo es el final
+        // del fichero si ha llegado todo lo anunciado y el vídeo está acabando
+        const whole = length === null || got >= length
+        if (!this.info.size && got < want && whole && this.nearEnd()) break
+        if (got === 0) error = new Error('El proveedor ha dejado de enviar el vídeo.')
+      } catch (e) {
+        if (signal.aborted || this.destroyed) return
+        if (e instanceof MediaFailure) throw e
+        error = e
+      } finally {
+        limit.done()
+      }
+      if (got > 0) fails = beyond = 0 // avanzaba: es un corte, no un fallo
+      if (!error) {
+        // entre tramos (nunca a la vez: el proveedor sólo admite una conexión)
+        // leemos el índice para que la próxima vez se pueda reanudar al momento
+        if (this.ready && !this.cues && !signal.aborted) await this.ensureCues()
+        continue
+      }
+      if (error instanceof HttpError && error.status === 416 && p > this.info.firstCluster && (this.nearEnd() || ++beyond >= 3)) break
+      // corte o enlace caducado: reintentamos desde donde íbamos. Mientras quede
+      // búfer no se nota, así que insistimos al menos hasta que se gaste.
+      if (!fails++) failSince = Date.now()
+      const ahead = this.ready ? this.bufferedAhead() : 0
+      if (fails > 4 && (!this.started || (ahead < 3 && Date.now() - failSince > 40000))) throw error
+      await sleep(Math.min(800 * fails, ahead > 30 ? 15000 : 4000))
+      if (signal.aborted) return
+      if (this.origUrl !== this.url || error instanceof HttpError) {
+        try {
+          this.url = await resolveFinal(this.origUrl, signal)
+          await sleep(150) // que el proveedor cierre esa conexión antes de abrir la siguiente
+        } catch {
+          /* reintentamos con la que teníamos */
         }
-        if (!size && got < CHUNK) break
       }
     }
-    // fin del fichero
-    if (!this.streamMode && this.ready && !this.cues && !signal.aborted) await this.ensureCues()
+    if (this.ready && !this.cues && !signal.aborted) await this.ensureCues()
+    await this.finish(signal)
+  }
+
+  /** Fin del fichero: vacía lo pendiente y cierra el flujo. */
+  private async finish(signal: AbortSignal) {
+    if (signal.aborted) return
     for (const l of this.lanes) this.flush(l, true)
     this.pump()
     this.eof = true
@@ -573,7 +701,6 @@ export class MkvPlayer {
       }
     }
   }
-
 
   private bufferedAhead(): number {
     const t = this.video.currentTime
@@ -588,19 +715,33 @@ export class MkvPlayer {
     return ahead === Infinity ? 0 : ahead
   }
 
+  /** segundos de búfer por delante: menos si el vídeo pesa mucho o el navegador ya no admite más */
+  private aheadMax = AHEAD
+  private aheadLimit() {
+    const span = this.headPts - this.feedStart
+    const rate = this.info.size && this.info.duration ? this.info.size / this.info.duration : span > 5 ? this.fed / span : 0
+    return Math.min(this.aheadMax, rate > 0 ? Math.max(20, AHEAD_BYTES / rate) : AHEAD)
+  }
+
   private async waitForRoom(signal: AbortSignal) {
     for (;;) {
       if (signal.aborted || this.destroyed) return
+      this.trim()
+      this.pump()
       const queued = this.lanes.reduce((a, l) => a + l.queue.reduce((x, q) => x + q.length, 0), 0)
       const streaming = (this.ms as MediaSource & { streaming?: boolean }).streaming
-      if (queued < 6e6 && this.bufferedAhead() < AHEAD && streaming !== false) return
-      this.trim()
+      const ahead = this.bufferedAhead()
+      // (con poco búfer seguimos aunque el iPhone no lo pida)
+      if (queued < 6e6 && ahead < this.aheadLimit() && (streaming !== false || ahead < 10)) return
       await sleep(400)
     }
   }
 
   private async drained(signal: AbortSignal) {
-    while (!signal.aborted && this.lanes.some((l) => l.queue.length || l.sb?.updating)) await sleep(200)
+    while (!signal.aborted && this.lanes.some((l) => l.queue.length || l.sb?.updating)) {
+      this.pump()
+      await sleep(200)
+    }
   }
 
   // ---------- muestras → fragmentos ----------
@@ -624,13 +765,16 @@ export class MkvPlayer {
         const rate = (size - this.info.firstCluster) / this.info.duration
         const pos = Math.max(this.info.firstCluster, Math.min(size - 1, Math.floor(pr.pos - (off + 5) * rate)))
         this.probe = { target: pr.target, pos, iter: pr.iter + 1 }
-        queueMicrotask(() => this.run(pr.target).catch((e) => this.ev.onError(describe(e))))
+        queueMicrotask(() => this.run(pr.target).catch(this.failWith))
         this.lanes.forEach((l) => (l.ignore = true))
         return
       }
     }
     if (lane.ignore) return
-    if (lane.track.type === 'video') this.headPts = Math.max(this.headPts, s.pts)
+    if (lane.track.type === 'video') {
+      if (!this.headPts) this.feedStart = s.pts
+      this.headPts = Math.max(this.headPts, s.pts)
+    }
     const skip = this.skipTo
     if (skip !== null) {
       if (lane.track.type === 'video') {
@@ -679,12 +823,18 @@ export class MkvPlayer {
     lane.gop = []
     if (!g.length) return
     const pts = g.map((s) => Math.round(s.pts * 90000))
+    if (g[0].key) {
+      if (lane.keys.length > 4000) lane.keys = lane.keys.slice(-2000)
+      lane.keys.push(pts[0] / 90000)
+    }
     const sorted = [...pts].sort((a, b) => a - b)
     for (let i = 0; i < g.length; i++) {
       const dts = sorted[i]
       let dur = i + 1 < g.length ? sorted[i + 1] - dts : nextPts !== null ? Math.round(nextPts * 90000) - dts : lane.lastDur
-      if (dur <= 0 || dur > lane.lastDur * 4) dur = lane.lastDur
-      else lane.lastDur = dur
+      // un fotograma puede durar más de lo normal (imagen fija): si lo acortáramos
+      // quedaría un hueco en el búfer y el vídeo se pararía ahí
+      if (dur <= 0 || dur > 180000) dur = lane.lastDur
+      else if (dur <= lane.lastDur * 4) lane.lastDur = dur
       lane.pending.push({ data: g[i].data, dts, duration: dur, cts: pts[i] - dts, key: g[i].key })
     }
     this.flush(lane)
@@ -729,7 +879,7 @@ export class MkvPlayer {
     const sb = this.ms.addSourceBuffer(m.mime)
     sb.mode = 'segments'
     sb.addEventListener('updateend', () => this.pump())
-    sb.addEventListener('error', () => this.ev.onError('Error al decodificar el vídeo'))
+    sb.addEventListener('error', () => this.fail('Error al decodificar el vídeo', true))
     this.lanes.find((l) => l.mux === m)!.queue.unshift(m.init)
     return sb
   }
@@ -738,6 +888,8 @@ export class MkvPlayer {
     const j = this.jumpTo
     if (j === null) return
     if (this.video.currentTime > j + 1) this.jumpTo = null
+    // ya hay vídeo donde estamos (se reanudaba la descarga por delante): no hay que saltar
+    else if (this.isBuffered(this.video.currentTime)) this.jumpTo = null
     else if (this.isBuffered(j + 0.1)) {
       this.jumpTo = null
       this.video.currentTime = j + 0.1
@@ -747,14 +899,16 @@ export class MkvPlayer {
   private pump() {
     this.checkJump()
     for (const l of this.lanes) {
-      if (!l.sb || l.sb.updating || !l.queue.length || this.ms.readyState !== 'open') continue
+      // («ended» también vale: al volver atrás desde el final hay que rellenar)
+      if (!l.sb || l.sb.updating || !l.queue.length || this.ms.readyState === 'closed') continue
       const next = l.queue[0]
       try {
         l.sb.appendBuffer(next as BufferSource)
         l.queue.shift()
       } catch (e) {
-        if ((e as DOMException).name === 'QuotaExceededError') this.trim(true)
-        else throw e
+        if ((e as DOMException).name !== 'QuotaExceededError') return this.fail('El navegador ha dejado de aceptar el vídeo.', true)
+        this.aheadMax = Math.max(15, Math.min(this.aheadMax, this.bufferedAhead() * 0.8))
+        this.trim(true)
       }
     }
   }
@@ -762,7 +916,12 @@ export class MkvPlayer {
   /** Libera lo que queda lejos de la posición actual (el iPhone tiene poca memoria). */
   private trim(force = false) {
     const t = this.video.currentTime
-    const from = t - (force ? 5 : BEHIND)
+    // al borrar, el navegador sigue hasta el siguiente fotograma clave: cortando en
+    // cualquier punto podía llevarse lo que se está viendo. Cortamos justo en uno.
+    const limit = t - (force ? 2 : BEHIND)
+    let from = -1
+    for (const k of this.lanes[0]?.keys ?? []) if (k <= limit && k > from) from = k
+    from -= 0.005
     const to = t + AHEAD * 1.5
     for (const l of this.lanes) {
       const sb = l.sb
@@ -794,9 +953,66 @@ export class MkvPlayer {
     })
   }
 
+  /** Primer instante a partir de `t` con vídeo y sonido. */
+  private nextPlayable(t: number): number | null {
+    let best: number | null = null
+    for (const l of this.lanes) {
+      const b = l.sb?.buffered
+      if (!b) continue
+      for (let i = 0; i < b.length; i++) {
+        const s = b.start(i)
+        if (s > t && (best === null || s < best) && this.isBuffered(s)) best = s
+      }
+    }
+    return best
+  }
+
+  /** el vídeo sigue buscando el punto de reanudación y recibe datos: no está colgado */
+  get catchingUp() {
+    return this.skipTo !== null && Date.now() - this.lastData < IDLE
+  }
+
+  private stall = { t: -1, since: 0, fixed: 0, refed: -1 }
+  /**
+   * Parado con la descarga en marcha: hay un hueco en el búfer (vídeo dañado, o
+   * el iPhone ha borrado un trozo para ahorrar memoria). Lo saltamos o lo
+   * volvemos a descargar, sin que haya que cerrar y abrir.
+   */
+  private checkStall() {
+    if (this.destroyed || this.failed || this.remote || !this.started) return
+    const v = this.video
+    const st = this.stall
+    const t = v.currentTime
+    const now = Date.now()
+    if (v.error) return this.fail('Error al decodificar el vídeo', true)
+    if (v.paused || v.ended || t !== st.t || this.skipTo !== null || !this.ctrl || this.ctrl.signal.aborted) {
+      st.t = t
+      st.since = now
+      return
+    }
+    if (now - st.since < 3000 || now - st.fixed < 5000) return
+    if (this.isBuffered(t)) {
+      // hay vídeo pero no avanza: un empujón
+      if (now - st.since < 6000) return
+      st.fixed = now
+      v.currentTime = t + 0.1
+      return
+    }
+    const next = this.nextPlayable(t)
+    const refed = Math.abs(st.refed - t) < 1
+    if (next !== null && (next - t < 2.5 || refed)) {
+      st.fixed = now
+      v.currentTime = next + 0.05
+    } else if (!refed && (next !== null || this.headPts > t + 10)) {
+      st.fixed = now
+      st.refed = t
+      this.run(t).catch(this.failWith)
+    }
+  }
+
   private seekTimer = 0
   private seek(t: number) {
-    if (!this.ready || this.destroyed || this.remote || this.isBuffered(t)) return
+    if (!this.ready || this.destroyed || this.failed || this.remote || this.isBuffered(t)) return
     // si sólo falta un poco por delante de lo descargado, dejamos que siga
     if (!this.eof && this.ctrl && !this.ctrl.signal.aborted) {
       const ahead = this.lanes[0].sb?.buffered
@@ -814,7 +1030,7 @@ export class MkvPlayer {
       return
     }
     this.seekTimer = window.setTimeout(() => {
-      this.run(t).catch((e) => this.ev.onError(describe(e)))
+      this.run(t).catch(this.failWith)
     }, 150)
   }
 }

@@ -24,6 +24,7 @@ import { hlsKnown, hlsUrlFor, probeHls } from '../hlsBridge'
 import { cachedCheck, checkLive, problemText, rememberCheck } from '../liveCheck'
 import { castLoad, castSeek, castStop, castToggle, initCast, onCast, requestCast, type CastState } from '../cast'
 import { isKey, isTv, KEY } from '../tv'
+import { forgetPlaying, rememberPlaying } from '../session'
 import { forgetTv, isReceiver, linkedTv, pairTv, REMOTE_EVENT, sendTv, slimRequest, STATUS_EVENT, tvLinkAvailable, tvState, type LinkedTv, type TvMsg, type TvStatus } from '../tvlink'
 
 /** direct: el navegador abre el fichero · compat: remux en el servidor · mse: remux .mkv en el propio navegador */
@@ -358,11 +359,26 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   // ---------- recuperación automática ----------
   /** reconexiones seguidas sin que la reproducción se haya asentado */
   const recoveries = useRef(0)
-  const recoverRef = useRef<(why: string, counted?: boolean) => void>(() => {})
-  /** recarga la fuente en el punto actual (en directo, en el momento actual) */
-  const recover = (why: string, counted = true) => recoverRef.current(why, counted)
-  /** en directo aguantamos cortes de hasta ~1,5 min; en vídeos, menos intentos */
-  const maxRecoveries = live ? 6 : 3
+  const recoverRef = useRef<(why: string, counted?: boolean, skip?: number) => void>(() => {})
+  /** recarga la fuente en el punto actual, más `skip` segundos (en directo, en el momento actual) */
+  const recover = (why: string, counted = true, skip = 0) => recoverRef.current(why, counted, skip)
+  /** aguantamos cortes de hasta ~1,5 min */
+  const maxRecoveries = 6
+  /** este vídeo ya ha llegado a verse: un fallo ahora es un corte, no que no se pueda abrir */
+  const everPlayed = useRef(false)
+  /** última vez que avanzaba (para distinguir una pausa del usuario de una por el fallo) */
+  const lastMove = useRef(0)
+  /** ha fallado estando en pausa: se recarga al darle a seguir (con estos segundos de salto) */
+  const pending = useRef<number | null>(null)
+  const resumePending = (): boolean => {
+    if (pending.current === null) return false
+    recover('error', true, pending.current)
+    return true
+  }
+  /** punto dañado del fichero: si falla otra vez en el mismo sitio, lo saltamos */
+  const badSpot = useRef({ t: -1000, n: 0 })
+  /** final antes de tiempo: si se repite en el mismo punto, es que acaba ahí */
+  const earlyEnd = useRef(-1000)
   /** cuándo se abrió este canal (para los reintentos al cambiar de canal) */
   const zapStart = useRef(Date.now())
   useEffect(() => {
@@ -381,6 +397,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       return
     }
     let cancelled = false
+    pending.current = null
     setError(null)
     setWaiting(true)
     setEnded(false)
@@ -505,7 +522,31 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       })
     }
 
-    const fail = async (msg: string) => {
+    /** corte a mitad de un vídeo: se vuelve a cargar solo en el mismo punto. false = no quedan intentos */
+    let recovering = false
+    const recoverVod = (decode: boolean) => {
+      if (recovering) return true
+      if (live || !everPlayed.current || recoveries.current >= maxRecoveries) return false
+      recovering = true
+      let skip = 0
+      if (decode) {
+        const b = badSpot.current
+        const same = Math.abs(localPos.current - b.t) < 10
+        badSpot.current = { t: localPos.current, n: same ? b.n + 1 : 0 }
+        skip = badSpot.current.n * 10
+      }
+      if (v.paused && Date.now() - lastMove.current > 5000) {
+        pending.current = skip // en pausa: no lo ponemos en marcha sin que lo pida
+        setWaiting(false)
+        return true
+      }
+      setNotice(`Reconectando… (${recoveries.current + 1}/${maxRecoveries})`)
+      setWaiting(true)
+      window.setTimeout(() => !cancelled && recover('error', true, skip), decode ? 500 : backoff(recoveries.current))
+      return true
+    }
+
+    const fail = async (msg: string, decode = false) => {
       if (cancelled) return
       // en directo, un corte suele ser pasajero: reintentamos solos antes de mostrar el error
       // al cambiar de canal el proveedor tarda en soltar el anterior (1 conexión):
@@ -524,16 +565,22 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         window.setTimeout(() => !cancelled && recover('error'), backoff(recoveries.current))
         return
       }
+      // si a la segunda el navegador sigue sin poder y hay otra forma de abrirlo, se cambia abajo
+      const alternative = mode === 'direct' && (ffmpeg || canMse) && decode && recoveries.current >= 2
+      if (!alternative && recoverVod(decode)) return
       // ¿El servidor devolvió un error (proveedor caído, límite de conexiones...)?
       const serverError = await api.diagnose!(currentSrc)
       if (cancelled) return
+      const keepPlace = () => everPlayed.current && setStartAt(localPos.current)
       // si el fichero llega bien pero el navegador no lo entiende, probamos el modo compatible
       if (!serverError && mode === 'direct' && !live && ffmpeg) {
+        keepPlace()
         setMode('compat')
         return
       }
       // sin servidor: re-empaquetamos el .mkv en el propio navegador
       if (!serverError && mode === 'direct' && canMse) {
+        keepPlace()
         setMode('mse')
         return
       }
@@ -561,7 +608,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       setError(message)
       setWaiting(false)
     }
-    ;(v as HTMLVideoElement & { _fail?: (m: string) => void })._fail = fail
+    ;(v as HTMLVideoElement & { _fail?: (m: string, decode?: boolean) => void })._fail = fail
 
     let mkv: MkvPlayer | null = null
     if (live) {
@@ -650,8 +697,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
               /* cue no válido */
             }
           },
-          onError: (m) => {
-            if (!cancelled) {
+          onError: (m, decode) => {
+            if (!cancelled && !recoverVod(!!decode)) {
               setError(m)
               setWaiting(false)
             }
@@ -703,7 +750,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           attach(r.url, true, 0)
         })
         .catch((e) => {
-          if (!cancelled) {
+          if (!cancelled && !recoverVod(false)) {
             setError(e.message)
             setWaiting(false)
           }
@@ -726,8 +773,11 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   // al cerrar: liberar el remux en el servidor (límite de 1 conexión)
   useEffect(() => () => void api.stopTranscode(pid), [pid])
 
-  recoverRef.current = (why, counted = true) => {
+  recoverRef.current = (why, counted = true, skip = 0) => {
     if (casting || airplaying) return
+    pending.current = null
+    window.clearTimeout(settle.current)
+    settle.current = 0
     if (counted) {
       if (recoveries.current >= maxRecoveries) {
         setError(
@@ -741,7 +791,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       recoveries.current++
     }
     if (why !== 'zap') setNotice(why === 'resume' ? null : `Reconectando… (${recoveries.current}/${maxRecoveries})`)
-    if (!live) setStartAt(localPos.current)
+    if (!live) setStartAt(skip && duration ? Math.min(localPos.current + skip, Math.max(localPos.current, duration - 5)) : localPos.current + skip)
     setAttempt((a) => a + 1)
   }
 
@@ -751,7 +801,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     progress.current = { t: -1, at: Date.now(), played: false }
   }, [req.id, attempt, mode])
   useEffect(() => {
-    if (casting || airplaying) return
+    if (casting || airplaying || airPrep) return
     const iv = window.setInterval(() => {
       const v = video.current
       const p = progress.current
@@ -765,14 +815,16 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
             setRetrying(false)
           }
           p.played = true
+          everPlayed.current = true
+          lastMove.current = Date.now()
         }
         p.t = v.currentTime
         p.at = Date.now()
         // reproduciendo bien un rato: se reinicia el contador de reconexiones
-        if (p.played && recoveries.current && !v.paused) {
+        if (p.played && recoveries.current && !settle.current) {
           setNotice((n) => (n?.startsWith('Reconectando') ? null : n))
-          window.clearTimeout(settle.current)
           settle.current = window.setTimeout(() => {
+            settle.current = 0
             recoveries.current = 0
             setNotice((n) => (n?.startsWith('Reconectando') ? null : n))
           }, 20000)
@@ -780,7 +832,10 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         return
       }
       // sin avanzar: el primer arranque puede tardar más (el proveedor tarda en servir)
-      const limit = !p.played ? 35000 : live ? 12000 : mode === 'mse' ? 30000 : 20000
+      // (el conversor de .mkv ya reintenta por su cuenta; y sin Range hay que bajar
+      // hasta el punto de reanudación: mientras reciba datos no está parado)
+      if (mkvRef.current?.catchingUp) return (p.at = Date.now())
+      const limit = !p.played ? 35000 : live ? 12000 : mode === 'mse' ? 45000 : 20000
       if (Date.now() - p.at > limit) {
         p.at = Date.now()
         recover('stall')
@@ -788,7 +843,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     }, 1000)
     return () => window.clearInterval(iv)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [casting, airplaying, error, ended, waiting, live, mode])
+  }, [casting, airplaying, airPrep, error, ended, waiting, live, mode])
   const settle = useRef(0)
   useEffect(() => () => window.clearTimeout(settle.current), [])
 
@@ -866,11 +921,18 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const saveRef = useRef(saveProgress)
   saveRef.current = saveProgress
   useEffect(() => {
-    const t = setInterval(() => saveRef.current(), 5000)
+    const keep = () => !isReceiver && rememberPlaying(pid, req, live ? undefined : localPos.current)
+    keep()
+    const t = setInterval(() => {
+      saveRef.current()
+      keep()
+    }, 5000)
     return () => {
       clearInterval(t)
       saveRef.current()
+      forgetPlaying()
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // ---------- controles ----------
@@ -890,6 +952,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     if (casting) return void rToggle()
     const v = video.current
     if (!v) return
+    if (resumePending()) return
     if (v.paused) v.play().catch(() => {})
     else v.pause()
     poke()
@@ -945,7 +1008,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       if (e.key === ' ' || e.key === 'k' || isKey(e, KEY.playPause) || (isTv && e.key === 'Enter' && !onControl)) {
         e.preventDefault()
         toggle()
-      } else if (isKey(e, KEY.play)) video.current?.play().catch(() => {})
+      } else if (isKey(e, KEY.play)) resumePending() || video.current?.play().catch(() => {})
       else if (isKey(e, KEY.pause)) video.current?.pause()
       else if (isKey(e, KEY.stop)) onClose()
       else if (isKey(e, KEY.ff)) seekTo(position + 30)
@@ -1019,7 +1082,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   }
 
   // ---------- pantalla de bloqueo y Centro de control ----------
-  const actions = useRef({ toggle: () => {}, seekTo: (_t: number) => {}, position: 0 })
+  const actions = useRef({ toggle: () => {}, seekTo: (_t: number) => {}, position: 0, resumePending: (): boolean => false })
   useEffect(() => {
     const ms = navigator.mediaSession
     if (!ms || typeof MediaMetadata === 'undefined') return
@@ -1037,7 +1100,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         /* acción no soportada */
       }
     }
-    set('play', () => video.current?.play().catch(() => {}))
+    set('play', () => actions.current.resumePending() || video.current?.play().catch(() => {}))
     set('pause', () => video.current?.pause())
     if (!live) {
       set('seekbackward', (d) => actions.current.seekTo(actions.current.position - (d.seekOffset ?? 10)))
@@ -1055,7 +1118,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const current = epg.find((e) => e.start && e.end && e.start <= now && e.end > now)
   const upcoming = epg.find((e) => e.start && e.start > now)
 
-  actions.current = { toggle, seekTo, position }
+  actions.current = { toggle, seekTo, position, resumePending }
 
   // posición en la pantalla de bloqueo
   const posSec = Math.floor(position)
@@ -1405,7 +1468,10 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         playsInline
         autoPlay
         preload="auto"
-        onPlay={() => setPlaying(true)}
+        onPlay={() => {
+          setPlaying(true)
+          resumePending() // (desde los controles del sistema)
+        }}
         onPause={() => {
           setPlaying(false)
           setControls(true)
@@ -1429,6 +1495,12 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         onEnded={() => {
           // un directo no termina: el proveedor ha dejado de enviar y hay que reconectar
           if (live) return recover('ended')
+          // muy lejos del final: no ha terminado, se ha cortado
+          const total = req.duration || duration
+          if (total > 0 && position < total - Math.max(90, total * 0.06) && Math.abs(position - earlyEnd.current) > 15) {
+            earlyEnd.current = position
+            return recover('ended')
+          }
           setEnded(true)
           markWatched()
           if (sleep && 'end' in sleep) {
@@ -1439,10 +1511,12 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           if (req.next && autoNext) setNextIn(10)
         }}
         onError={(e) => {
-          if (hls.current || airplayRef.current) return
+          if (hls.current) return
           const err = e.currentTarget.error
-          const f = (e.currentTarget as HTMLVideoElement & { _fail?: (m: string) => void })._fail
-          f?.(describe(undefined, err?.code === 4 ? 'formato' : err?.message))
+          // al pasar a AirPlay, Safari cierra la conversión local: ese error no cuenta
+          if (airplayRef.current && (airplaying || !err || err.code === 4)) return
+          const f = (e.currentTarget as HTMLVideoElement & { _fail?: (m: string, decode?: boolean) => void })._fail
+          f?.(describe(undefined, err?.code === 4 ? 'formato' : err?.message), err?.code === 3)
         }}
       />
 
