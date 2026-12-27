@@ -20,7 +20,10 @@ export function Receiver() {
   const [code, setCode] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [ok, setOk] = useState<boolean | null>(null)
-  const [pid, setPid] = useState<string | null>(null)
+  // el identificador solo vale para la lista con la que se obtuvo
+  const listKey = playlist ? [playlist.localId, playlist.url, playlist.username, playlist.password].join('|') : ''
+  const [conn, setConn] = useState<{ pid: string; list: string } | null>(null)
+  const pid = conn?.list === listKey ? conn.pid : null
   const [pidErr, setPidErr] = useState<string | null>(null)
   const [req, setReq] = useState<(PlayRequest & { n: number }) | null>(null)
   const [paired, setPaired] = useState(false)
@@ -36,6 +39,7 @@ export function Receiver() {
   useEffect(() => {
     if (!ok) return
     setReceiver(true)
+    let toHome = 0
     const r = startReceiver(
       setCode,
       (m: TvMsg) => {
@@ -45,9 +49,11 @@ export function Receiver() {
           const first = playlistsRef.current.length === 0
           store.savePlaylist({ ...(same ?? { localId: Math.random().toString(36).slice(2), icon: 'tv' }), ...p } as never)
           setPaired(true)
-          if (isTv && first) setTimeout(() => go({ name: 'home' }), 1500)
-        } else if (m.type === 'play') setReq({ ...m.req, n: Date.now() })
-        else if (m.type === 'cmd' && m.cmd === 'stop') setReq(null)
+          if (isTv && first) toHome = window.setTimeout(() => go({ name: 'home' }), 1500)
+        } else if (m.type === 'play') {
+          clearTimeout(toHome) // recién vinculada y ya con un vídeo: nos quedamos aquí
+          setReq({ ...m.req, n: Date.now() })
+        } else if (m.type === 'cmd' && m.cmd === 'stop') setReq(null)
         else window.dispatchEvent(new CustomEvent(REMOTE_EVENT, { detail: m }))
       },
       setErr,
@@ -55,6 +61,7 @@ export function Receiver() {
     rx.current = r
     return () => {
       r.stop()
+      clearTimeout(toHome)
       rx.current = null
       setReceiver(false)
     }
@@ -74,16 +81,16 @@ export function Receiver() {
   useEffect(() => {
     if (!playlist) return
     let off = false
-    setPid(null)
     setPidErr(null)
     api
       .register(playlist)
-      .then((r) => !off && setPid(r.id))
+      .then((r) => !off && setConn({ pid: r.id, list: listKey }))
       .catch((e) => !off && setPidErr((e as Error).message))
     return () => {
       off = true
     }
-  }, [playlist?.localId, playlist?.url, playlist?.username, playlist?.password])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listKey])
 
   // que la tele no apague la pantalla
   useEffect(() => {

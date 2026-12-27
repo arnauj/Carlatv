@@ -8,7 +8,7 @@ import type { Account, Category, EpgEntry, Item, Kind, MovieInfo, Page, SearchRe
 import type { HomeRow } from './core'
 export type { HomeRow } from './core'
 
-/** Evento de window: se ha renovado un catálogo en segundo plano (detail = id de la lista). */
+/** Evento de window: se ha renovado un catálogo, solo o a mano (detail = id de la lista). */
 export const CATALOG_EVENT = 'carlatv:catalog'
 
 export interface Creds {
@@ -68,8 +68,8 @@ export interface Backend {
   epg(pid: string, id: number): Promise<EpgEntry[]>
   /** Guía completa de un canal (días anteriores y siguientes) */
   guide(pid: string, id: number): Promise<EpgEntry[]>
-  /** URL de un programa ya emitido (canales con archivo) */
-  timeshiftUrl(pid: string, id: number, start: number, minutes: number): string | null
+  /** URL de un programa ya emitido (canales con archivo). `noRelay`: la del proveedor, para otros reproductores */
+  timeshiftUrl(pid: string, id: number, start: number, minutes: number, noRelay?: boolean): string | null
   /** Parecidas: mismos géneros y años cercanos */
   similar(pid: string, kind: Kind, id: number, genre: string | null, year: number | null, lang?: string): Promise<Item[]>
   /** Otras versiones del mismo título (4K, VOSE, otra sección…) */
@@ -112,14 +112,19 @@ export const api: Backend = {
   resume: (c) => cur().resume?.(c) ?? Promise.resolve(null),
   forget: (pid) => cur().forget?.(pid),
   account: (pid) => cur().account(pid),
-  categories: (pid, k, r) => cur().categories(pid, k, r),
+  categories: async (pid, k, refresh) => {
+    const r = await cur().categories(pid, k, refresh)
+    // actualizado a mano: que lo muestren también las pantallas ya abiertas
+    if (refresh) window.dispatchEvent(new CustomEvent(CATALOG_EVENT, { detail: pid }))
+    return r
+  },
   items: (pid, k, q) => cur().items(pid, k, q),
   search: (pid, q, l, n, o) => cur().search(pid, q, l, n, o),
   movie: (pid, id) => cur().movie(pid, id),
   series: (pid, id) => cur().series(pid, id),
   epg: (pid, id) => cur().epg(pid, id),
   guide: (pid, id) => cur().guide(pid, id),
-  timeshiftUrl: (pid, id, s, m) => cur().timeshiftUrl(pid, id, s, m),
+  timeshiftUrl: (pid, id, s, m, n) => cur().timeshiftUrl(pid, id, s, m, n),
   similar: (pid, k, id, g, y, l) => cur().similar(pid, k, id, g, y, l),
   byIds: (pid, k, ids) => cur().byIds(pid, k, ids),
   versions: (pid, k, id) => cur().versions(pid, k, id),
@@ -141,6 +146,20 @@ export function normalizeServerUrl(raw: string): string {
     return `${p.protocol}//${p.host}`
   } catch {
     return u
+  }
+}
+
+/** Enlace M3U del proveedor (…/get.php?username=…&password=…) → datos de acceso; null si no lo es. */
+export function parseM3uLink(text: string): Creds | null {
+  const link = text.trim().match(/^(?:https?:\/\/)?[^\s/]+\/\S*\?\S+$/i)?.[0]
+  if (!link) return null
+  try {
+    const u = new URL(/^https?:\/\//i.test(link) ? link : `http://${link}`)
+    const username = u.searchParams.get('username')
+    const password = u.searchParams.get('password')
+    return username && password ? { url: `${u.protocol}//${u.host}`, username, password } : null
+  } catch {
+    return null
   }
 }
 

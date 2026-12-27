@@ -249,7 +249,7 @@ export class DirectBackend implements Backend {
     return epg(await this.call(pid, { action: 'get_simple_data_table', stream_id: String(id) }))
   }
 
-  timeshiftUrl(pid: string, id: number, start: number, minutes: number) {
+  timeshiftUrl(pid: string, id: number, start: number, minutes: number, noRelay = false) {
     const c = this.conn(pid)
     let parts: Record<string, string>
     try {
@@ -271,7 +271,7 @@ export class DirectBackend implements Backend {
     }
     const when = `${parts.year}-${parts.month}-${parts.day}:${parts.hour}-${parts.minute}`
     const url = `${c.base}/timeshift/${encodeURIComponent(c.username)}/${encodeURIComponent(c.password)}/${Math.max(1, Math.ceil(minutes))}/${when}/${id}.m3u8`
-    return relayUrl(url)
+    return noRelay ? url : relayUrl(url)
   }
 
   similar(pid: string, kind: Kind, id: number, genre: string | null, year: number | null, lang?: string) {

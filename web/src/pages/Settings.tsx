@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, formatTime, type Account } from '../api'
+import { parseM3uLink } from '../backend'
 import { ServerBackend } from '../backend/server'
+import { saveBackup } from '../backup'
 import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
 import { back, go } from '../router'
-import { store, useActivePlaylist, useStore, type Playlist } from '../store'
+import { getState, store, useActivePlaylist, useStore, type Playlist } from '../store'
 import { appVersion, checkUpdate, forceReload } from '../update'
 import relayCode from '../relay/worker.js?raw'
 import { forgetTv, linkedTv, pairTv, tvLinkAvailable } from '../tvlink'
@@ -121,6 +123,8 @@ export function Settings() {
       {api.mode === 'direct' && <RelaySection />}
 
       <CutsSection />
+
+      <BackupSection />
 
       <AppSection />
 
@@ -272,6 +276,16 @@ export function PlaylistForm({ id, first }: { id?: string; first?: boolean }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  /** enlace M3U del proveedor: de él salen el servidor, el usuario y la contraseña */
+  const fillFrom = (text: string) => {
+    const c = parseM3uLink(text)
+    if (!c) return false
+    setUrl(c.url)
+    setUsername(c.username)
+    setPassword(c.password)
+    return true
+  }
+
   const valid = url.trim() && username.trim() && password.trim()
 
   const save = async (e: React.FormEvent) => {
@@ -347,14 +361,16 @@ export function PlaylistForm({ id, first }: { id?: string; first?: boolean }) {
 
         <section className="login-card">
           {first && <h2>{isTv ? 'O escríbela con el mando' : 'Conecta tu lista'}</h2>}
-          <p className="muted small">Los datos de acceso Xtream Codes que te dio tu proveedor.</p>
+          <p className="muted small">Los datos de acceso Xtream Codes que te dio tu proveedor. Si te dio un enlace M3U, pégalo en el primer campo y se rellenan solos.</p>
 
           <label className="login-field">
             <Icon name="link" size={20} />
             <input
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="URL del servidor (http://…)"
+              onPaste={(e) => fillFrom(e.clipboardData.getData('text')) && e.preventDefault()}
+              onBlur={() => fillFrom(url)}
+              placeholder="URL del servidor o enlace M3U"
               aria-label="Servidor"
               inputMode="url"
               autoCapitalize="off"
@@ -421,6 +437,8 @@ export function PlaylistForm({ id, first }: { id?: string; first?: boolean }) {
           <Icon name="shield" size={16} /> Tus datos se guardan solo en este dispositivo.
         </p>
 
+        {first && <RestoreButton />}
+
         {existing && (
           <button
             type="button"
@@ -437,6 +455,68 @@ export function PlaylistForm({ id, first }: { id?: string; first?: boolean }) {
         )}
       </form>
     </div>
+  )
+}
+
+/** Restaura una copia y recarga la app para que lo coja todo (servidor incluido). */
+function RestoreButton() {
+  const input = useRef<HTMLInputElement>(null)
+  const [error, setError] = useState<string | null>(null)
+  const restore = async (file: File | undefined) => {
+    if (!file) return
+    setError(null)
+    try {
+      const text = await file.text()
+      if (getState().playlists.length && !confirm('Se sustituirán las listas, los favoritos, el progreso y los ajustes de este dispositivo por los de la copia. ¿Continuar?')) return
+      store.importBackup(text)
+      location.hash = '#/'
+      setTimeout(() => location.reload(), 100)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  return (
+    <>
+      <input
+        ref={input}
+        type="file"
+        accept=".json,application/json"
+        hidden
+        onChange={(e) => {
+          restore(e.target.files?.[0])
+          e.target.value = ''
+        }}
+      />
+      <button type="button" className="btn ghost wide" onClick={() => input.current?.click()}>
+        Restaurar una copia
+      </button>
+      {error && <p className="form-error">{error}</p>}
+    </>
+  )
+}
+
+function BackupSection() {
+  const [error, setError] = useState<string | null>(null)
+  return (
+    <section className="card">
+      <h2>Copia de seguridad</h2>
+      <p className="muted small">
+        Un fichero con tus listas, favoritos, progreso y ajustes, para recuperarlos o llevarlos a otro dispositivo.{' '}
+        <strong>Incluye el usuario y la contraseña de tus listas</strong>: no lo compartas.
+      </p>
+      <button
+        className="btn ghost wide"
+        onClick={() => {
+          setError(null)
+          // cerrar el menú de compartir no es un error
+          saveBackup(getState()).catch((e: Error) => e.name !== 'AbortError' && setError(`No se pudo guardar: ${e.message}`))
+        }}
+      >
+        Guardar una copia
+      </button>
+      <RestoreButton />
+      {error && <p className="form-error">{error}</p>}
+    </section>
   )
 }
 

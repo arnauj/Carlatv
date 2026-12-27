@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { CATALOG_EVENT } from '../backend'
 import { api, type Kind, type SearchResult } from '../api'
 import { ChannelCard, ErrorBox, PosterCard, Spinner } from '../components/Cards'
 import { activeCount, FilterSheet, ratingLabel, SEARCH_SORTS } from '../components/FilterSheet'
@@ -67,6 +68,19 @@ export function Search({ visible }: { visible: boolean }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q, pid, lang, onlyLang, fkey, limit, retry])
+  // catálogo renovado: se repite la búsqueda cuando se vea esta pantalla
+  const [stale, setStale] = useState(false)
+  useEffect(() => {
+    const on = (e: Event) => (e as CustomEvent<string>).detail === pid && setStale(true)
+    window.addEventListener(CATALOG_EVENT, on)
+    return () => window.removeEventListener(CATALOG_EVENT, on)
+  }, [pid])
+  useEffect(() => {
+    if (!visible || !stale) return
+    setStale(false)
+    setRetry((n) => n + 1)
+  }, [visible, stale])
+
   // otra búsqueda: volvemos a la primera página
   const search = (v: string) => {
     setQ(v)

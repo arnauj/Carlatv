@@ -8,9 +8,11 @@ Se puede alojar en **GitHub Pages**, sin servidor. Si quieres reproducir `.mkv` 
 - Carátulas, valoración, año, sinopsis, reparto, temporadas y episodios.
 - **Búsqueda** instantánea en toda la lista, sin importar tildes ni mayúsculas.
 - Filtro por idioma: «ES» muestra solo las categorías `ES - …`, `ES| …` o `ESPAÑA …`.
-- Favoritos, «Continuar viendo» con progreso y paso automático al siguiente episodio.
+- Favoritos, «Continuar viendo» con progreso y paso automático al siguiente episodio, hasta el final de la serie.
 - Guía de programación (EPG) de los canales, imagen en imagen (PiP) y pantalla completa.
-- Varias listas, cada una con su nombre e icono.
+- Varias listas, cada una con su nombre e icono. Se puede pegar el enlace M3U del proveedor (`get.php?username=…&password=…`) y los datos se rellenan solos.
+- Aviso en Inicio cuando a la cuenta le queda una semana o menos.
+- **Copia de seguridad** (Ajustes): un fichero con listas, favoritos, progreso y ajustes. Incluye las contraseñas de las listas.
 
 ## Arquitectura
 

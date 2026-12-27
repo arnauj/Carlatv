@@ -1,5 +1,5 @@
 // Episodios: por dónde seguir una serie y cómo pedir su reproducción.
-import { cleanTitle, parseDuration, type Episode, type SeriesInfo } from './api'
+import { api, cleanTitle, parseDuration, type Episode, type SeriesInfo } from './api'
 import type { PlayRequest } from './ctx'
 import { itemKey, type Progress, type Watched } from './store'
 
@@ -55,8 +55,21 @@ export function episodeRequest(data: SeriesInfo, id: number, s: number, ep: Epis
   const list = flatEpisodes(data)
   const idx = list.findIndex((x) => x.e.id === ep.id)
   const nxt = list[idx + 1]
+  const r = request(data, id, s, ep, idx, resume)
+  if (nxt) r.next = request(data, id, nxt.s, nxt.e, idx + 1)
+  return r
+}
+
+/** El episodio que sigue a `epId`: al encadenar varios, cada uno solo trae el inmediato. */
+export async function nextEpisode(pid: string, series: number, epId: number): Promise<PlayRequest | undefined> {
+  const data = await api.series(pid, series)
+  const cur = flatEpisodes(data).find((x) => x.e.id === epId)
+  return cur && episodeRequest(data, series, cur.s, cur.e).next
+}
+
+function request(data: SeriesInfo, id: number, s: number, ep: Episode, idx: number, resume?: number): PlayRequest {
   const name = data.name ?? ''
-  const r: PlayRequest = {
+  return {
     kind: 'series',
     id: ep.id,
     ext: ep.ext || 'mp4',
@@ -67,8 +80,6 @@ export function episodeRequest(data: SeriesInfo, id: number, s: number, ep: Epis
     resume,
     series: { id, name, icon: data.cover, season: s },
   }
-  if (nxt) r.next = { ...episodeRequest(data, id, nxt.s, nxt.e), next: undefined }
-  return r
 }
 
 /** Muchos paneles titulan "ES - Serie (2010) - S01E02 - Título": nos quedamos con lo útil. */
