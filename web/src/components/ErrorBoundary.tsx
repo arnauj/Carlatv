@@ -1,4 +1,5 @@
 import { Component, type ReactNode } from 'react'
+import { logCut } from '../playlog'
 
 /** Si algo falla al pintar, se ofrece una salida en vez de una pantalla en blanco. */
 export class ErrorBoundary extends Component<{ children: ReactNode; onClose?: () => void }, { failed: boolean }> {
@@ -10,6 +11,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode; onClose?: ()
 
   componentDidCatch(e: unknown) {
     console.error(e)
+    if (this.props.onClose) logCut('Reproductor', 0, `Fallo de la app: ${(e as Error)?.message ?? e}`)
   }
 
   render() {
