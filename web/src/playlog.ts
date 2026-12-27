@@ -2,7 +2,7 @@
 // (Ajustes → Cortes recientes). Se queda en el dispositivo; sin direcciones ni claves.
 
 const KEY = 'carlatv:cuts'
-const MAX = 25
+const MAX = 40
 
 export interface Cut {
   at: number
@@ -21,9 +21,9 @@ export function cuts(): Cut[] {
   }
 }
 
-export function logCut(title: string, pos: number, why: string) {
+export function logCut(title: string, pos: number, why: string, at = Date.now()) {
   try {
-    localStorage.setItem(KEY, JSON.stringify([{ at: Date.now(), title, pos: Math.round(pos), why }, ...cuts()].slice(0, MAX)))
+    localStorage.setItem(KEY, JSON.stringify([{ at, title, pos: Math.round(pos), why }, ...cuts()].slice(0, MAX)))
   } catch {
     /* sin espacio */
   }

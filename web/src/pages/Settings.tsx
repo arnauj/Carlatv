@@ -645,7 +645,6 @@ function RelaySection() {
 /** Por qué se han parado los últimos vídeos. */
 function CutsSection() {
   const [list, setList] = useState(cuts)
-  if (!list.length) return null
   return (
     <section className="card">
       <h2>Cortes recientes</h2>
@@ -660,15 +659,19 @@ function CutsSection() {
           <span className="muted">{c.why}</span>
         </p>
       ))}
-      <button
-        className="btn small ghost"
-        onClick={() => {
-          clearCuts()
-          setList([])
-        }}
-      >
-        Borrar
-      </button>
+      {list.length ? (
+        <button
+          className="btn small ghost"
+          onClick={() => {
+            clearCuts()
+            setList([])
+          }}
+        >
+          Borrar
+        </button>
+      ) : (
+        <p className="small">Ningún corte registrado.</p>
+      )}
     </section>
   )
 }

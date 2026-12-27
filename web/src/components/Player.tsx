@@ -420,6 +420,18 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     recover('error', true, pending.current)
     return true
   }
+  /** anota por qué se ha parado (Ajustes → Cortes recientes) */
+  const note = (why: string) => logCut(req.subtitle ?? title, live ? 0 : localPos.current, mkvRef.current ? `${why} (${mkvRef.current.stats})` : why)
+  /** última pausa pedida desde la app: las demás las pone el sistema */
+  const askedPause = useRef(0)
+  const pause = () => {
+    askedPause.current = Date.now()
+    video.current?.pause()
+  }
+  useEffect(() => {
+    if (error) note(`Error: ${error}`)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [error])
   /** punto dañado del fichero: si falla otra vez en el mismo sitio, lo saltamos */
   const badSpot = useRef({ t: -1000, n: 0 })
   /** final antes de tiempo: si se repite en el mismo punto, es que acaba ahí */
@@ -573,7 +585,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       if (recovering) return true
       if (live || !everPlayed.current || recoveries.current >= maxRecoveries) return false
       recovering = true
-      logCut(req.subtitle ?? title, localPos.current, mkvRef.current ? `${why} (${mkvRef.current.stats})` : why)
+      note(why)
       let skip = 0
       if (decode) {
         const b = badSpot.current
@@ -762,9 +774,11 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
             setError(null)
             setWaiting(false)
             setAirplaying(true)
+            note('Pasó a AirPlay')
           },
           onLocalAgain: (t) => {
             if (cancelled) return
+            note('Volvió de AirPlay: se recarga')
             setStartAt(t)
             setAttempt((a) => a + 1)
           },
@@ -821,12 +835,11 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
 
   recoverRef.current = (why, counted = true, skip = 0) => {
     if (casting || airplaying) return
-    if (!live && (why === 'stall' || why === 'ended'))
-      logCut(
-        req.subtitle ?? title,
-        localPos.current,
-        `${why === 'stall' ? 'Parado sin recibir vídeo' : 'Terminó antes de tiempo'}${mkvRef.current ? ` (${mkvRef.current.stats})` : ''}`,
-      )
+    // (los errores de vídeos ya se han anotado con su mensaje)
+    if (why === 'stall') note('Parado sin recibir vídeo: se recarga')
+    else if (why === 'ended') note('Terminó antes de tiempo: se recarga')
+    else if (why === 'online') note('Volvió la conexión a internet: se recarga')
+    else if (why === 'error' && live) note('Corte del canal: se reconecta')
     pending.current = null
     window.clearTimeout(settle.current)
     settle.current = 0
@@ -870,6 +883,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           everPlayed.current = true
           lastMove.current = Date.now()
         }
+        if (p.played && Date.now() - p.at > 6000) note(`Parado ${Math.round((Date.now() - p.at) / 1000)} s esperando vídeo`)
         p.t = v.currentTime
         p.at = Date.now()
         // reproduciendo bien un rato: se reinicia el contador de reconexiones
@@ -980,7 +994,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const saveRef = useRef(saveProgress)
   saveRef.current = saveProgress
   useEffect(() => {
-    const keep = () => !isReceiver && rememberPlaying(pid, req, live ? undefined : localPos.current)
+    const keep = () => !isReceiver && rememberPlaying(pid, req, live ? undefined : localPos.current, !!video.current?.paused)
     keep()
     const t = setInterval(() => {
       saveRef.current()
@@ -1013,7 +1027,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     if (!v) return
     if (resumePending()) return
     if (v.paused) v.play().catch(() => {})
-    else v.pause()
+    else pause()
     poke()
   }
 
@@ -1068,7 +1082,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         e.preventDefault()
         toggle()
       } else if (isKey(e, KEY.play)) resumePending() || video.current?.play().catch(() => {})
-      else if (isKey(e, KEY.pause)) video.current?.pause()
+      else if (isKey(e, KEY.pause)) pause()
       else if (isKey(e, KEY.stop)) onClose()
       else if (isKey(e, KEY.ff)) seekTo(position + 30)
       else if (isKey(e, KEY.rew)) seekTo(position - 30)
@@ -1160,7 +1174,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       }
     }
     set('play', () => actions.current.resumePending() || video.current?.play().catch(() => {}))
-    set('pause', () => video.current?.pause())
+    set('pause', pause)
     if (!live) {
       set('seekbackward', (d) => actions.current.seekTo(actions.current.position - (d.seekOffset ?? 10)))
       set('seekforward', (d) => actions.current.seekTo(actions.current.position + (d.seekOffset ?? 10)))
@@ -1212,7 +1226,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         tvSeekAt.current = Date.now()
         tvCmd({ type: 'cmd', cmd: 'pause' })
       } else if (casting) castPause()
-      else video.current?.pause()
+      else pause()
       setNotice('El temporizador ha pausado la reproducción.')
     }
     const t = setInterval(check, 5000)
@@ -1486,7 +1500,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         unmute()
         v?.play().catch(() => {})
       }
-      else if (m.cmd === 'pause') v?.pause()
+      else if (m.cmd === 'pause') pause()
       else if (m.cmd === 'seek' && typeof m.t === 'number') rxRef.current.seekTo(m.t)
     }
     const key = (e: KeyboardEvent) => {
@@ -1543,9 +1557,12 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           setPlaying(true)
           resumePending() // (desde los controles del sistema)
         }}
-        onPause={() => {
+        onPause={(e) => {
           setPlaying(false)
           setControls(true)
+          const v = e.currentTarget
+          if (everPlayed.current && !v.ended && !document.hidden && Date.now() - askedPause.current > 1000)
+            window.setTimeout(() => v.isConnected && v.paused && !v.ended && !document.hidden && note('En pausa sin pedirlo desde la app'), 800)
         }}
         onWaiting={() => setWaiting(true)}
         onPlaying={(e) => {
