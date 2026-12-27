@@ -52,10 +52,15 @@ async function idbGet(key: string): Promise<{ at: number; catalog: Catalog } | u
     return undefined
   }
 }
+/** catálogos que ya están en IndexedDB (se pueden soltar de la memoria) */
+const saved = new WeakSet<Catalog>()
+let renewing = 0
 async function idbPut(key: string, catalog: Catalog) {
   try {
     const d = await db()
-    d.transaction('catalogs', 'readwrite').objectStore('catalogs').put({ at: Date.now(), catalog }, key)
+    const t = d.transaction('catalogs', 'readwrite')
+    t.objectStore('catalogs').put({ at: Date.now(), catalog }, key)
+    t.oncomplete = () => saved.add(catalog)
   } catch {
     /* sin espacio: seguimos sólo en memoria */
   }
@@ -114,7 +119,8 @@ async function fetchCatalog(key: string, c: Creds, kind: Kind): Promise<Catalog>
  * a la app el móvil puede no tener red todavía: lo reintentamos un par de veces.
  */
 function renew(pid: string, key: string, c: Creds, kind: Kind, retries = 2) {
-  fetchCatalog(key, c, kind).then(
+  renewing++
+  fetchCatalog(key, c, kind).finally(() => renewing--).then(
     () => self.postMessage({ event: 'catalog', pid }),
     () => {
       // si la lista se ha borrado entretanto, no la volvemos a descargar
@@ -141,6 +147,7 @@ async function catalog(pid: string, c: Creds, kind: Kind, refresh = false): Prom
       const cached = await idbGet(key)
       if (cached) {
         const stale = Date.now() - cached.at > TTL
+        saved.add(cached.catalog)
         memory.set(key, { catalog: cached.catalog, at: cached.at, tried: stale ? Date.now() : 0 })
         if (stale) renew(pid, key, c, kind)
         return cached.catalog
@@ -205,6 +212,7 @@ type Msg =
   | { op: 'similar'; pid: string; creds: Creds; kind: Kind; id: number; genre: string | null; year: number | null; lang?: string }
   | { op: 'byIds'; pid: string; creds: Creds; kind: Kind; ids: number[] }
   | { op: 'forget'; pid: string }
+  | { op: 'canStop' }
   | { op: 'versions'; pid: string; creds: Creds; kind: Kind; id: number }
 
 async function handle(m: Msg): Promise<unknown> {
@@ -233,6 +241,8 @@ async function handle(m: Msg): Promise<unknown> {
       const list = filterItems(cat, m.category, m.lang)
       return { genres: genreCounts(list), ratings: ratingCounts(list), years: yearCounts(list) }
     }
+    case 'canStop':
+      return !renewing && !inflight.size && [...memory.values()].every((m) => !m.catalog.items.length || saved.has(m.catalog))
     case 'forget': {
       const mine = (k: string) => k.startsWith(`${m.pid}:`)
       for (const k of [...memory.keys()]) if (mine(k)) memory.delete(k)

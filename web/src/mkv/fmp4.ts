@@ -316,6 +316,15 @@ export function fragment(trackId: number, samples: FragSample[]): Uint8Array {
   }
   const trun = fullbox('trun', 1, flagsTrun, u32(samples.length), u32(moofSize + 8), entries)
   const moof = box('moof', mfhd, box('traf', tfhd, tfdt, trun))
-  const mdat = box('mdat', ...samples.map((s) => s.data))
-  return concat([moof, mdat])
+  // las muestras se copian una sola vez: un grupo de 10 s puede pesar 10 MB o más
+  const size = samples.reduce((a, s) => a + s.data.length, 8)
+  const out = new Uint8Array(moof.length + size)
+  out.set(moof)
+  out.set([...u32(size), ...str('mdat')], moof.length)
+  let o = moof.length + 8
+  for (const s of samples) {
+    out.set(s.data, o)
+    o += s.data.length
+  }
+  return out
 }

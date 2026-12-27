@@ -1423,6 +1423,20 @@ html.tv .row-arrows,
   justify-content: center;
   animation: fade 0.2s;
 }
+/* debajo del reproductor no se ve nada: así el navegador suelta las carátulas y
+   el iPhone no se queda sin memoria a mitad de una película */
+html:not(.tv) .app:has(> .player) > .content {
+  visibility: hidden;
+}
+
+.player-unmute {
+  position: absolute;
+  top: 24%;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+}
+
 .player video {
   width: 100%;
   height: 100%;

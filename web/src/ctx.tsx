@@ -13,6 +13,8 @@ export interface PlayRequest {
   duration?: number | null
   /** posición desde la que continuar */
   resume?: number
+  /** se reabre solo tras recargarse la página a mitad */
+  interrupted?: 'crash' | 'reload'
   series?: Progress['series']
   /** siguiente episodio, si lo hay */
   next?: PlayRequest

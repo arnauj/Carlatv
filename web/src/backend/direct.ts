@@ -99,6 +99,20 @@ export class DirectBackend implements Backend {
     })
   }
 
+  /**
+   * Suelta el catálogo de la memoria (decenas de miles de títulos): mientras se
+   * ve un vídeo no hace falta, y el iPhone cierra la app si gasta demasiada.
+   * Se vuelve a abrir solo desde IndexedDB con la siguiente consulta.
+   */
+  async freeMemory() {
+    const w = this.worker
+    if (!w || this.pending.size) return
+    const ok = await this.rpc<boolean>({ op: 'canStop' }).catch(() => false)
+    if (!ok || this.pending.size || this.worker !== w) return
+    this.worker = null
+    w.terminate()
+  }
+
   private conn(pid: string): Conn {
     const c = this.conns.get(pid)
     if (!c) throw new ApiError(404, 'Lista no registrada')

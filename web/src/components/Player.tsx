@@ -24,6 +24,7 @@ import { hlsKnown, hlsUrlFor, probeHls } from '../hlsBridge'
 import { cachedCheck, checkLive, problemText, rememberCheck } from '../liveCheck'
 import { castLoad, castSeek, castStop, castToggle, initCast, onCast, requestCast, type CastState } from '../cast'
 import { isKey, isTv, KEY } from '../tv'
+import { logCut } from '../playlog'
 import { forgetPlaying, rememberPlaying } from '../session'
 import { forgetTv, isReceiver, linkedTv, pairTv, REMOTE_EVENT, sendTv, slimRequest, STATUS_EVENT, tvLinkAvailable, tvState, type LinkedTv, type TvMsg, type TvStatus } from '../tvlink'
 
@@ -119,6 +120,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const [ended, setEnded] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
+  /** el navegador solo ha dejado empezar sin sonido: se activa con el primer toque */
+  const [silent, setSilent] = useState(false)
   /** cuenta atrás para el siguiente episodio (segundos) */
   const [nextIn, setNextIn] = useState<number | null>(null)
   const [rate, setRateState] = useState(keptRate)
@@ -279,8 +282,20 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   }, [])
   /** en la tele: si el navegador no deja empezar con sonido, empezamos en silencio */
   const tvAutoplay = (v: HTMLVideoElement, e: unknown) => {
-    if (!isReceiver || (e as Error)?.name !== 'NotAllowedError' || v.muted) return false
+    if ((e as Error)?.name !== 'NotAllowedError' || v.muted) return false
+    // al volver solos de un corte seguimos sin sonido en vez de quedarnos parados
+    if (!isReceiver && !req.interrupted && !everPlayed.current) return false
     v.muted = true
+    if (!isReceiver) {
+      setSilent(true)
+      v.play().catch(() => {
+        // ni sin sonido (modo de bajo consumo): habrá que pulsar play
+        v.muted = false
+        setSilent(false)
+        setWaiting(false)
+      })
+      return true
+    }
     v.play().catch(() => {})
     setNotice('Pulsa OK en el mando para activar el sonido')
     return true
@@ -524,10 +539,11 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
 
     /** corte a mitad de un vídeo: se vuelve a cargar solo en el mismo punto. false = no quedan intentos */
     let recovering = false
-    const recoverVod = (decode: boolean) => {
+    const recoverVod = (decode: boolean, why: string) => {
       if (recovering) return true
       if (live || !everPlayed.current || recoveries.current >= maxRecoveries) return false
       recovering = true
+      logCut(req.subtitle ?? title, localPos.current, mkvRef.current ? `${why} (${mkvRef.current.stats})` : why)
       let skip = 0
       if (decode) {
         const b = badSpot.current
@@ -567,7 +583,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       }
       // si a la segunda el navegador sigue sin poder y hay otra forma de abrirlo, se cambia abajo
       const alternative = mode === 'direct' && (ffmpeg || canMse) && decode && recoveries.current >= 2
-      if (!alternative && recoverVod(decode)) return
+      if (!alternative && recoverVod(decode, msg)) return
       // ¿El servidor devolvió un error (proveedor caído, límite de conexiones...)?
       const serverError = await api.diagnose!(currentSrc)
       if (cancelled) return
@@ -631,7 +647,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       } else attach(url, true, 0)
     } else if (mode === 'mse') {
       setOffset(0)
-      setNotice(null)
+      setNotice((n) => (n?.startsWith('Reconectando') ? n : null))
       currentSrc = api.playUrl(pid, req.kind, req.id, req.ext)
       currentSrcRef.current = currentSrc
       const src = currentSrc
@@ -698,7 +714,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
             }
           },
           onError: (m, decode) => {
-            if (!cancelled && !recoverVod(!!decode)) {
+            if (!cancelled && !recoverVod(!!decode, m)) {
               setError(m)
               setWaiting(false)
             }
@@ -750,7 +766,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           attach(r.url, true, 0)
         })
         .catch((e) => {
-          if (!cancelled && !recoverVod(false)) {
+          if (!cancelled && !recoverVod(false, e.message)) {
             setError(e.message)
             setWaiting(false)
           }
@@ -775,6 +791,12 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
 
   recoverRef.current = (why, counted = true, skip = 0) => {
     if (casting || airplaying) return
+    if (!live && (why === 'stall' || why === 'ended'))
+      logCut(
+        req.subtitle ?? title,
+        localPos.current,
+        `${why === 'stall' ? 'Parado sin recibir vídeo' : 'Terminó antes de tiempo'}${mkvRef.current ? ` (${mkvRef.current.stats})` : ''}`,
+      )
     pending.current = null
     window.clearTimeout(settle.current)
     settle.current = 0
@@ -846,6 +868,13 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   }, [casting, airplaying, airPrep, error, ended, waiting, live, mode])
   const settle = useRef(0)
   useEffect(() => () => window.clearTimeout(settle.current), [])
+
+  // viendo un vídeo el catálogo no hace falta: se suelta para gastar menos memoria
+  useEffect(() => {
+    if (live) return
+    const t = setInterval(() => everPlayed.current && void api.freeMemory!(), 15000)
+    return () => clearInterval(t)
+  }, [live])
 
   // al volver a la app tras un rato: el directo se habrá quedado atrás o colgado
   useEffect(() => {
@@ -1447,6 +1476,14 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       className={`player ${controls ? 'show-controls' : ''}`}
       ref={wrap}
       onMouseMove={poke}
+      onClickCapture={(e) => {
+        const v = video.current
+        if (!silent || !v) return
+        e.stopPropagation() // este toque es solo para el sonido
+        v.muted = false
+        setSilent(false)
+        if (v.paused) v.play().catch(() => {})
+      }}
       onClick={surfaceTap}
       onPointerDown={(e) => (swipeRef.current = { x: e.clientX, y: e.clientY, touch: e.pointerType === 'touch' })}
       onPointerUp={(e) => {
@@ -1549,6 +1586,11 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
             busyMsg
           )}
         </div>
+      )}
+      {silent && !casting && (
+        <button className="btn primary player-unmute">
+          Toca para activar el sonido
+        </button>
       )}
       {ripple && (
         <div key={ripple.n} className={`tap-ripple ${ripple.side}`}>

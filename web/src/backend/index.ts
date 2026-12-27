@@ -83,6 +83,8 @@ export interface Backend {
   playUrl(pid: string, kind: Kind, id: number, ext: string): string
   transcode(pid: string, b: { kind: Kind; id: number; ext: string; start: number }): Promise<{ url: string; start: number }>
   stopTranscode(pid: string): void
+  /** Suelta de la memoria lo que no hace falta mientras se ve un vídeo. */
+  freeMemory?(): Promise<void>
   /** Comprueba si una URL de reproducción devuelve un error con mensaje (sólo servidor). */
   diagnose?(src: string): Promise<string | null>
 }
@@ -126,6 +128,7 @@ export const api: Backend = {
   playUrl: (pid, k, id, e) => cur().playUrl(pid, k, id, e),
   transcode: (pid, b) => cur().transcode(pid, b),
   stopTranscode: (pid) => cur().stopTranscode(pid),
+  freeMemory: () => cur().freeMemory?.() ?? Promise.resolve(),
   diagnose: (src) => cur().diagnose?.(src) ?? Promise.resolve(null),
 }
 

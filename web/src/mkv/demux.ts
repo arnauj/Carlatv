@@ -77,7 +77,7 @@ export function timeLimit(ms: number, parent?: AbortSignal) {
 
 /** Petición Range. Devuelve la respuesta (para leer en streaming). */
 export async function rangeFetch(url: string, start: number, end: number | null, signal?: AbortSignal) {
-  const res = await fetch(url, { headers: { Range: `bytes=${start}-${end ?? ''}` }, signal })
+  const res = await fetch(url, { headers: { Range: `bytes=${start}-${end ?? ''}` }, signal, cache: 'no-store' })
   if (!res.ok) throw new HttpError(res.status, `El servidor respondió ${res.status}`)
   if (res.redirected && res.url) rememberFinal(url, res.url)
   // Si el servidor ignora Range (200 en vez de 206) sólo sirve empezando en 0
@@ -363,6 +363,11 @@ export class ClusterParser {
     this.syncing = sync
   }
 
+  /** trozos recibidos a la espera de completar el elemento, y cuántos bytes hacen falta */
+  private parts: Uint8Array[] = []
+  private partsLen = 0
+  private need = 0
+
   push(chunk: Uint8Array) {
     if (this.skip) {
       const n = Math.min(this.skip, chunk.length)
@@ -371,12 +376,23 @@ export class ClusterParser {
       chunk = chunk.subarray(n)
       if (!chunk.length) return
     }
-    if (this.buf.length) {
-      const b = new Uint8Array(this.buf.length + chunk.length)
+    if (this.buf.length || this.partsLen) {
+      // un fotograma grande llega en muchos trozos: se juntan una sola vez, al final
+      this.parts.push(chunk)
+      this.partsLen += chunk.length
+      if (this.buf.length + this.partsLen < this.need) return
+      const b = new Uint8Array(this.buf.length + this.partsLen)
       b.set(this.buf)
-      b.set(chunk, this.buf.length)
+      let o = this.buf.length
+      for (const p of this.parts) {
+        b.set(p, o)
+        o += p.length
+      }
       this.buf = b
+      this.parts = []
+      this.partsLen = 0
     } else this.buf = chunk
+    this.need = 0
     this.parse()
   }
 
@@ -426,7 +442,7 @@ export class ClusterParser {
           this.syncing = true
           continue
         }
-        if (h.len + h.size > this.buf.length) return
+        if (h.len + h.size > this.buf.length) return void (this.need = h.len + h.size)
         const body = this.buf.subarray(h.len, h.len + h.size)
         // el bloque se da por leído antes de analizarlo: uno dañado se pierde,
         // pero no detiene la película

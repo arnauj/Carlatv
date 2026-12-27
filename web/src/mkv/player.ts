@@ -12,10 +12,12 @@ const MSClass: MS | undefined =
 
 export const mseAvailable = () => !!MSClass
 
-const AHEAD = 90 // segundos de búfer por delante
-const BEHIND = 30 // segundos que conservamos por detrás
+/** iPhone y iPad: si la página gasta demasiada memoria, el sistema la cierra a mitad de la película */
+const small = 'ManagedMediaSource' in globalThis
+const AHEAD = small ? 50 : 90 // segundos de búfer por delante
+const BEHIND = small ? 10 : 30 // segundos que conservamos por detrás
 /** memoria que dejamos ocupar al búfer por delante (un 4K llenaría la del iPhone con 90 s) */
-const AHEAD_BYTES = 120e6
+const AHEAD_BYTES = small ? 50e6 : 120e6
 /** sin recibir nada en este tiempo, la conexión se da por perdida */
 const IDLE = 20000
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -251,6 +253,13 @@ export class MkvPlayer {
   }
 
   /** Error sin arreglo aquí: se suelta la conexión y se avisa (una sola vez). */
+  /** para el registro de cortes: qué hay en el búfer y cuánto pesa el vídeo */
+  get stats() {
+    const span = this.headPts - this.feedStart
+    const mbps = span > 5 ? ((this.fed / span) * 8) / 1e6 : 0
+    return `búfer ${Math.round(this.bufferedAhead())} s${mbps ? `, ${mbps.toFixed(1)} Mb/s` : ''}`
+  }
+
   private fail(message: string, decode = false) {
     if (this.destroyed || this.failed) return
     // al pasar a AirPlay Safari cierra la conversión local: sus errores no cuentan
@@ -609,7 +618,7 @@ export class MkvPlayer {
    * del servidor de vídeo caduca: en cada tramo podemos renovarlo.
    */
   private async feed(pos: number, sync: boolean, signal: AbortSignal, startAt: number) {
-    const CHUNK = 6 * 1024 * 1024
+    const CHUNK = (small ? 4 : 6) * 1024 * 1024
     const take = this.taker(pos, sync, startAt)
     let p = pos
     let fails = 0
