@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { Kind } from './api'
+import type { Account, Kind } from './api'
 import type { Playlist, Progress } from './store'
 
 export interface PlayRequest {
@@ -34,6 +34,8 @@ export interface ChannelRef {
 }
 
 export interface AppCtx {
+  /** cuenta del proveedor, si ya ha respondido */
+  account?: Account | null
   pid: string
   playlist: Playlist
   ffmpeg: boolean

@@ -3,6 +3,7 @@
 
 import { useSyncExternalStore } from 'react'
 import type { Kind } from './api'
+import { cleanBackup } from './backup'
 
 export interface Playlist {
   localId: string
@@ -94,7 +95,7 @@ export interface Reminder {
   end: number
 }
 
-interface State {
+export interface State {
   playlists: Playlist[]
   active: string | null
   favorites: Record<string, SavedItem[]>
@@ -138,7 +139,7 @@ export function cleanFilters(f: unknown): Filters {
 
 const KEY = 'carlatv:v1'
 
-const defaults: State = {
+export const defaults: State = {
   playlists: [],
   active: null,
   favorites: {},
@@ -214,14 +215,57 @@ export const getState = () => state
 
 export const itemKey = (kind: Kind, id: number) => `${kind}:${id}`
 
+/**
+ * El identificador de una lista sale de su URL, usuario y contraseña: si cambian,
+ * lo guardado con el anterior (favoritos, progreso…) pasa al nuevo. Si ya había
+ * algo en el nuevo se juntan y manda lo más reciente.
+ */
+function movePid(s: State, from: string, to: string, keepOld: boolean): Partial<State> {
+  const move = <T,>(all: Record<string, T>, join: (a: T, b: T) => T): Record<string, T> => {
+    if (!all[from]) return all
+    const out = { ...all, [to]: all[to] ? join(all[from], all[to]) : all[from] }
+    if (!keepOld) delete out[from]
+    return out
+  }
+  const newest = <T,>(at: (v: T) => number) => (a: Record<string, T>, b: Record<string, T>) => {
+    const out = { ...a }
+    for (const [k, v] of Object.entries(b)) if (!out[k] || at(v) >= at(out[k])) out[k] = v
+    return out
+  }
+  const cats = { ...s.cats }
+  for (const kind of ['live', 'movie', 'series']) {
+    const old = cats[`${from}:${kind}`]
+    if (old && !cats[`${to}:${kind}`]) cats[`${to}:${kind}`] = old
+    if (!keepOld) delete cats[`${from}:${kind}`]
+  }
+  return {
+    favorites: move(s.favorites, (a, b) => [...b, ...a.filter((x) => !b.some((y) => y.kind === x.kind && y.id === x.id))]),
+    progress: move(s.progress, newest((v) => v.updated)),
+    watched: move(s.watched, newest((v) => v.at)),
+    hidden: move(s.hidden, newest((v) => v)),
+    follows: move(s.follows, (a, b) => ({ ...a, ...b })),
+    intros: move(s.intros, (a, b) => ({ ...a, ...b })),
+    cats,
+    reminders: keepOld ? s.reminders : s.reminders.map((r) => (r.pid === from ? { ...r, pid: to } : r)),
+  }
+}
+
 export const store = {
   activePlaylist(): Playlist | undefined {
     return state.playlists.find((p) => p.localId === state.active) ?? state.playlists[0]
   },
+  /** Si cambia el identificador de la lista, conserva favoritos, progreso y vistos. */
   savePlaylist(p: Playlist) {
     set((s) => {
-      const exists = s.playlists.some((x) => x.localId === p.localId)
+      const old = s.playlists.find((x) => x.localId === p.localId)
+      const exists = !!old
+      const from = old?.serverId
+      const moved =
+        from && p.serverId && from !== p.serverId
+          ? movePid(s, from, p.serverId, s.playlists.some((x) => x !== old && x.serverId === from))
+          : {}
       return {
+        ...moved,
         playlists: exists ? s.playlists.map((x) => (x.localId === p.localId ? p : x)) : [...s.playlists, p],
         active: p.localId,
       }
@@ -232,6 +276,10 @@ export const store = {
       const playlists = s.playlists.filter((p) => p.localId !== localId)
       return { playlists, active: s.active === localId ? (playlists[0]?.localId ?? null) : s.active }
     })
+  },
+  /** Sustituye todo por el contenido de una copia de seguridad. Lanza un error si no es válida. */
+  importBackup(text: string) {
+    set(cleanBackup(text, defaults))
   },
   setActive(localId: string) {
     set({ active: localId })

@@ -45,8 +45,12 @@ function path_for(string $code): string
 function load(string $code): ?array
 {
     $f = path_for($code);
-    if (!is_file($f)) return null;
-    $j = json_decode((string) file_get_contents($f), true);
+    $h = is_file($f) ? @fopen($f, 'r') : false;
+    if (!$h) return null;
+    // con bloqueo: sin él se podía leer a medio escribir y dar la sala por caducada
+    flock($h, LOCK_SH);
+    $j = json_decode((string) stream_get_contents($h), true);
+    fclose($h);
     return is_array($j) ? $j : null;
 }
 

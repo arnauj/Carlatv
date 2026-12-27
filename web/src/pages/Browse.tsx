@@ -3,7 +3,7 @@ import { api, type Category, type Item, type Kind } from '../api'
 import { ChannelCard, ErrorBox, PosterCard, SkeletonGrid, Spinner } from '../components/Cards'
 import { CategorySheet } from '../components/CategorySheet'
 import { activeCount, FilterSheet, ratingLabel, SORTS } from '../components/FilterSheet'
-import type { Facets } from '../backend'
+import { CATALOG_EVENT, type Facets } from '../backend'
 import { GENRES } from '../backend/core'
 import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
@@ -49,12 +49,32 @@ export function Browse({ kind, visible }: { kind: Kind; visible: boolean }) {
     return () => clearTimeout(t)
   }, [filter])
 
-  // categorías
+  // catálogo renovado: lo mostramos al momento, salvo que se esté a mitad de la
+  // lista (saltaría al principio); entonces, al volver a entrar en la sección
+  const stale = useRef(false)
   useEffect(() => {
-    if (!visible || categories) return
+    const on = (e: Event) => {
+      if ((e as CustomEvent<string>).detail !== pid) return
+      if ((scroller.current?.scrollTop ?? 0) > 200) stale.current = true
+      else setReload((n) => n + 1)
+    }
+    window.addEventListener(CATALOG_EVENT, on)
+    return () => window.removeEventListener(CATALOG_EVENT, on)
+  }, [pid])
+  useEffect(() => {
+    if (!visible || !stale.current) return
+    stale.current = false
+    setReload((n) => n + 1)
+  }, [visible])
+
+  // categorías
+  const catsFor = useRef(-1)
+  useEffect(() => {
+    if (!visible || (categories && catsFor.current === reload)) return
     api
       .categories(pid, kind)
       .then((r) => {
+        catsFor.current = reload
         setCategories(r.categories)
         setCatTotal(r.total)
       })

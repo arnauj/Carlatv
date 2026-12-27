@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { api, ApiError } from './api'
+import { api, ApiError, type Account } from './api'
 import { ErrorBox, Spinner } from './components/Cards'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { Icon } from './components/Icon'
@@ -69,6 +69,7 @@ export default function App() {
 
   const [pid, setPid] = useState<string | null>(null)
   const [ffmpeg, setFfmpeg] = useState(false)
+  const [account, setAccount] = useState<Account | null>(null)
   const [connError, setConnError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
 
@@ -78,6 +79,7 @@ export default function App() {
     if (!playlist) return
     let off = false
     setPid(null)
+    setAccount(null)
     setConnError(null)
     const connect = async () => {
       // lista ya usada aquí: abrimos con lo guardado y la validamos después
@@ -91,6 +93,7 @@ export default function App() {
         const r = await api.register(playlist)
         if (off) return
         setFfmpeg(api.canTranscode)
+        setAccount(r.account)
         if (r.id !== playlist.serverId) store.savePlaylist({ ...playlist, serverId: r.id })
         setPid(r.id)
       } catch (e) {
@@ -160,7 +163,7 @@ export default function App() {
   }, [pid])
 
   const online = useOnline()
-  const ctx = useMemo(() => (pid && playlist ? { pid, playlist, ffmpeg, play } : null), [pid, playlist, ffmpeg, play])
+  const ctx = useMemo(() => (pid && playlist ? { pid, playlist, ffmpeg, account, play } : null), [pid, playlist, ffmpeg, account, play])
 
   if (route.name === 'receiver' || !hasPlaylists || !playlist || route.name === 'playlist')
     return (

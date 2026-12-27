@@ -76,16 +76,27 @@ export async function sendTv(code: string, msg: TvMsg) {
   return call<{ seq: number }>(`a=send&c=${code}`, msg)
 }
 
+const pairMsg = (p: Playlist): TvMsg => ({ type: 'pair', playlist: { name: p.name, url: p.url, username: p.username, password: p.password } })
+
 /** Vincula la tele del código y le pasa la lista (una vez). */
 export async function pairTv(code: string, playlist: Playlist): Promise<LinkedTv> {
   code = code.replace(/\D/g, '')
   if (code.length !== 6) throw new Error('El código de la tele tiene 6 cifras.')
   const st = await tvState(code)
   if (!st.online) throw new Error('La tele no responde. Comprueba que tiene CarlaTV abierto en la pantalla del código.')
-  await sendTv(code, { type: 'pair', playlist: { name: playlist.name, url: playlist.url, username: playlist.username, password: playlist.password } })
+  await sendTv(code, pairMsg(playlist))
   const tv = { code, name: st.name }
   localStorage.setItem(LINK_KEY, JSON.stringify(tv))
   return tv
+}
+
+/**
+ * Manda un vídeo a la tele. Antes le pasa la lista de la que sale: los números
+ * de canal y de película son de cada lista, y la tele podría tener otra activa.
+ */
+export async function playOnTv(code: string, playlist: Playlist, req: Extract<TvMsg, { type: 'play' }>['req']) {
+  await sendTv(code, pairMsg(playlist))
+  await sendTv(code, { type: 'play', req })
 }
 
 /** Lo que se manda a la tele (sin la lista de canales, que puede ser enorme). */

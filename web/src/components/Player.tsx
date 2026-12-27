@@ -22,11 +22,13 @@ import {
 } from './tracks'
 import { hlsKnown, hlsUrlFor, probeHls } from '../hlsBridge'
 import { cachedCheck, checkLive, problemText, rememberCheck } from '../liveCheck'
-import { castLoad, castSeek, castStop, castToggle, initCast, onCast, requestCast, type CastState } from '../cast'
+import { castLoad, castPause, castSeek, castStop, castToggle, initCast, onCast, requestCast, type CastState } from '../cast'
 import { isKey, isTv, KEY } from '../tv'
 import { logCut } from '../playlog'
+import { normalizeServerUrl } from '../backend'
+import { nextEpisode } from '../seriesPlan'
 import { forgetPlaying, rememberPlaying } from '../session'
-import { forgetTv, isReceiver, linkedTv, pairTv, REMOTE_EVENT, sendTv, slimRequest, STATUS_EVENT, tvLinkAvailable, tvState, type LinkedTv, type TvMsg, type TvStatus } from '../tvlink'
+import { forgetTv, isReceiver, linkedTv, pairTv, playOnTv, REMOTE_EVENT, sendTv, slimRequest, STATUS_EVENT, tvLinkAvailable, tvState, type LinkedTv, type TvMsg, type TvStatus } from '../tvlink'
 
 /** direct: el navegador abre el fichero · compat: remux en el servidor · mse: remux .mkv en el propio navegador */
 type Mode = 'direct' | 'compat' | 'mse'
@@ -79,7 +81,10 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const subLang = useStore((s) => s.settings.subLang)
   const autoNext = useStore((s) => s.settings.autoNext)
   const favs = useStore((s) => s.favorites[pid])
-  const isFav = !!favs?.some((f) => f.kind === req.kind && f.id === req.id)
+  // en un episodio, el corazón es el de la serie
+  const favKind = req.series ? 'series' : req.kind
+  const favId = req.series?.id ?? req.id
+  const isFav = !!favs?.some((f) => f.kind === favKind && f.id === favId)
 
   const video = useRef<HTMLVideoElement>(null)
   const wrap = useRef<HTMLDivElement>(null)
@@ -162,6 +167,24 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
 
   const { title } = cleanTitle(req.title)
 
+  // ---------- siguiente episodio ----------
+  // cada episodio trae solo el inmediato: al encadenar varios, se busca aquí
+  const [found, setFound] = useState<PlayRequest>()
+  const nextReq = req.next ?? found
+  const seriesId = req.series?.id
+  useEffect(() => {
+    if (nextReq || !seriesId || req.kind !== 'series') return
+    let off = false
+    nextEpisode(pid, seriesId, req.id).then(
+      (r) => !off && setFound(r),
+      () => {}, // sin red: se repite al acabar el episodio
+    )
+    return () => {
+      off = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pid, seriesId, req.id, ended])
+
   // ---------- Chromecast ----------
   const [gcast, setCast] = useState<CastState | null>(null)
   const [castReady, setCastReady] = useState(false)
@@ -202,6 +225,15 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   useEffect(() => {
     if (!isReceiver) tvLinkAvailable().then(setTvAvail)
   }, [])
+  /** dirección del vídeo en el proveedor, para lo que lo abre por su cuenta (tele, Chromecast, VLC, Infuse) */
+  const providerUrl = (ext: string) => {
+    if (catchup) {
+      const mins = Math.floor((Math.min(catchup.end, Date.now() / 1000 - 60) - catchup.start) / 60)
+      return (mins > 0 && api.timeshiftUrl(pid, req.id, catchup.start, mins, true)) || ''
+    }
+    const [user, pass] = [playlist.username, playlist.password].map((s) => encodeURIComponent(s.trim()))
+    return `${normalizeServerUrl(playlist.url)}/${req.kind}/${user}/${pass}/${req.id}.${ext}`
+  }
   /** manda lo que se ve a la tele y deja de reproducirlo aquí (libera la conexión) */
   const toTv = async (t: LinkedTv) => {
     setTvAsk(false)
@@ -209,11 +241,9 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     tvTime.current = at
     try {
       // dirección directa del vídeo para las teles que usan su propio reproductor (tv.html)
-      const base = playlist.url.trim().replace(/\/+$/, '').replace(/^https:/i, 'http:')
-      const path = `${base}/${req.kind}/${encodeURIComponent(playlist.username)}/${encodeURIComponent(playlist.password)}/${req.id}`
-      const mins = catchup ? Math.floor((Math.min(catchup.end, Date.now() / 1000 - 60) - catchup.start) / 60) : 0
-      const src = catchup ? (mins > 0 ? api.timeshiftUrl(pid, req.id, catchup.start, mins)?.replace(/^https:/i, 'http:') : null) : `${path}.${live ? 'm3u8' : req.ext}`
-      await sendTv(t.code, { type: 'play', req: { ...slimRequest(req, live ? undefined : at), src, alt: live && !catchup ? `${path}.ts` : undefined } })
+      const http = (u: string) => u.replace(/^https:/i, 'http:')
+      const src = http(providerUrl(live ? 'm3u8' : req.ext))
+      await playOnTv(t.code, playlist, { ...slimRequest({ ...req, next: nextReq }, live ? undefined : at), src, alt: live ? http(providerUrl('ts')) : undefined })
       setTvSt(null)
       setTvOn(true)
       tvSending = true
@@ -1056,7 +1086,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   })
 
   // enlace para reproductores externos (conexión directa al proveedor)
-  const directUrl = `${playlist.url.replace(/\/$/, '')}/${req.kind === 'movie' ? 'movie' : req.kind}/${playlist.username}/${playlist.password}/${req.id}.${live ? 'ts' : req.ext}`
+  const directUrl = providerUrl(live ? 'ts' : req.ext)
   const externalUrl = isIOS
     ? `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(directUrl)}`
     : /Android/.test(navigator.userAgent)
@@ -1064,10 +1094,10 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       : directUrl
 
   // dirección que abre el propio Chromecast (conecta él con el proveedor)
-  const castExt = live ? 'm3u8' : req.ext
+  const castExt = live || catchup ? 'm3u8' : req.ext
   const castUrl =
     api.mode === 'direct'
-      ? `${playlist.url.trim().replace(/\/+$/, '')}/${req.kind}/${encodeURIComponent(playlist.username)}/${encodeURIComponent(playlist.password)}/${req.id}.${castExt}`
+      ? providerUrl(castExt)
       : api.playUrl(pid, req.kind, req.id, castExt)
   const castType =
     castExt === 'm3u8' ? 'application/x-mpegurl' : castExt === 'mkv' ? 'video/x-matroska' : castExt === 'webm' ? 'video/webm' : 'video/mp4'
@@ -1090,11 +1120,11 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
 
   // ---------- siguiente episodio: cuenta atrás ----------
   useEffect(() => {
-    if (nextIn === null || !req.next) return
-    if (nextIn <= 0) return next(req.next)
+    if (nextIn === null || !nextReq) return
+    if (nextIn <= 0) return next(nextReq)
     const t = window.setTimeout(() => setNextIn((n) => (n === null ? null : n - 1)), 1000)
     return () => clearTimeout(t)
-  }, [nextIn, req.next])
+  }, [nextIn, nextReq])
 
   const chooseAudio = (o: TrackOpt) => {
     if (o.id === tracks.audio) return
@@ -1136,12 +1166,12 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       set('seekforward', (d) => actions.current.seekTo(actions.current.position + (d.seekOffset ?? 10)))
       set('seekto', (d) => d.seekTime !== undefined && actions.current.seekTo(d.seekTime))
     }
-    set('nexttrack', req.next ? () => next(req.next!) : null)
+    set('nexttrack', nextReq ? () => next(nextReq) : null)
     return () => {
       for (const a of ['play', 'pause', 'seekbackward', 'seekforward', 'seekto', 'nexttrack'] as MediaSessionAction[]) set(a, null)
       ms.metadata = null
     }
-  }, [req, title, live])
+  }, [req, title, live, nextReq])
 
   const now = Date.now() / 1000
   const current = epg.find((e) => e.start && e.end && e.start <= now && e.end > now)
@@ -1176,7 +1206,12 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     const check = () => {
       if (Date.now() < sleep.at) return
       setSleep(null)
-      if (casting) rToggle()
+      // pausa explícita: alternar pondría en marcha una tele ya parada
+      if (tvOn) {
+        setTvSt((st) => (st ? { ...st, paused: true } : st))
+        tvSeekAt.current = Date.now()
+        tvCmd({ type: 'cmd', cmd: 'pause' })
+      } else if (casting) castPause()
       else video.current?.pause()
       setNotice('El temporizador ha pausado la reproducción.')
     }
@@ -1184,7 +1219,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     check()
     return () => clearInterval(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sleep, casting])
+  }, [sleep, casting, tvOn, tv])
 
   // ¿la conexión está ocupada? Si tarda en arrancar, lo preguntamos al proveedor
   const stuckRef = useRef(false)
@@ -1264,7 +1299,6 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const backToLive = () => next(channelReq())
 
   // ---------- saltar la intro (se recuerda por serie) ----------
-  const seriesId = req.kind === 'series' ? req.series?.id : undefined
   const intro = useStore((s) => (seriesId ? s.intros[pid]?.[seriesId] : undefined))
   const [introToast, setIntroToast] = useState(0)
   useEffect(() => {
@@ -1545,7 +1579,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
             setNotice('Temporizador: fin del episodio.')
             return
           }
-          if (req.next && autoNext) setNextIn(10)
+          if (nextReq && autoNext) setNextIn(10)
         }}
         onError={(e) => {
           if (hls.current) return
@@ -1668,8 +1702,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           aria-label="Favorito"
           onClick={() =>
             store.toggleFavorite(pid, {
-              kind: req.series ? 'series' : req.kind,
-              id: req.series ? req.series.id : req.id,
+              kind: favKind,
+              id: favId,
               name: req.series ? req.series.name : req.title,
               icon: req.series ? req.series.icon : req.icon,
               ext: req.ext,
@@ -1853,8 +1887,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
               <Icon name={tracks.audios.length > 1 || tracks.subs.length > 0 ? 'subtitles' : 'settings'} />
             </button>
           )}
-          {req.next && (
-            <button className="btn small" onClick={() => next(req.next!)}>
+          {nextReq && (
+            <button className="btn small" onClick={() => next(nextReq)}>
               <Icon name="next" size={16} fill /> Siguiente
             </button>
           )}
@@ -1896,15 +1930,15 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         </div>
       </div>
 
-      {ended && req.next && (
+      {ended && nextReq && (
         <div className="next-card">
-          <div className="next-thumb">{req.next.icon && <img src={req.next.icon} alt="" />}</div>
+          <div className="next-thumb">{nextReq.icon && <img src={nextReq.icon} alt="" />}</div>
           <div className="next-text">
             <span className="muted small">Siguiente episodio</span>
-            <strong>{req.next.subtitle ?? cleanTitle(req.next.title).title}</strong>
+            <strong>{nextReq.subtitle ?? cleanTitle(nextReq.title).title}</strong>
           </div>
           <div className="row-buttons">
-            <button className="btn primary" onClick={() => next(req.next!)}>
+            <button className="btn primary" onClick={() => next(nextReq)}>
               <Icon name="play" size={16} fill /> {nextIn !== null ? `Ver ahora (${nextIn})` : 'Ver ahora'}
             </button>
             {nextIn !== null ? (
@@ -2050,7 +2084,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         </div>
       )}
 
-      {ended && !req.next && (
+      {ended && !nextReq && (
         <div className="player-error">
           <p>{catchup ? 'Fin del programa' : 'Fin de la reproducción'}</p>
           <div className="row-btns">

@@ -109,7 +109,7 @@ export async function castLoad(m: CastMedia) {
   if (!session) throw new Error('No hay ningún dispositivo conectado')
   const info = new c.media.MediaInfo(m.url, m.contentType)
   info.streamType = m.live ? c.media.StreamType.LIVE : c.media.StreamType.BUFFERED
-  if (m.live) info.hlsSegmentFormat = c.media.HlsSegmentFormat.TS
+  if (/mpegurl/i.test(m.contentType)) info.hlsSegmentFormat = c.media.HlsSegmentFormat.TS
   const meta = new c.media.GenericMediaMetadata()
   meta.title = m.title
   if (m.subtitle) meta.subtitle = m.subtitle
@@ -123,6 +123,10 @@ export async function castLoad(m: CastMedia) {
 }
 
 export const castToggle = () => controller?.playOrPause()
+/** Pausa (nunca pone en marcha, como haría alternar). */
+export function castPause() {
+  if (player?.isConnected && !player.isPaused) controller?.playOrPause()
+}
 export function castSeek(t: number) {
   if (!player || !controller) return
   player.currentTime = Math.max(0, t)

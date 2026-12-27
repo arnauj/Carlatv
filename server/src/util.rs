@@ -37,7 +37,8 @@ impl IntoResponse for AppError {
 
 impl From<reqwest::Error> for AppError {
     fn from(e: reqwest::Error) -> Self {
-        AppError::upstream(format!("Error contactando con el servidor IPTV: {e}"))
+        // la URL lleva el usuario y la contraseña de la lista: fuera del mensaje
+        AppError::upstream(format!("Error contactando con el servidor IPTV: {}", e.without_url()))
     }
 }
 
@@ -187,6 +188,17 @@ pub fn gs(v: &Value, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn error_sin_credenciales() {
+        let e = reqwest::Client::new()
+            .get("http://127.0.0.1:1/player_api.php?username=usuario1&password=clave1")
+            .send()
+            .await
+            .unwrap_err();
+        let msg = AppError::from(e).1;
+        assert!(!msg.contains("usuario1") && !msg.contains("clave1"), "{msg}");
+    }
 
     #[test]
     fn normaliza() {

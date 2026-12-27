@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, cleanTitle, type Item } from '../api'
+import { api, cleanTitle, type Account, type Item } from '../api'
 import { CATALOG_EVENT, type HomeRow } from '../backend'
 import { ActionSheet, ChannelTile, ErrorBox, PosterCard, RankCard, Row, SkeletonRow } from '../components/Cards'
 import { Icon } from '../components/Icon'
@@ -13,6 +13,62 @@ import { Reminders } from '../components/Reminders'
 const EMPTY: SavedItem[] = []
 
 const asItem = (s: SavedItem): Item => ({ id: s.id, kind: s.kind, name: s.name, icon: s.icon, ext: s.ext ?? null, rating: null, year: null, added: 0 })
+
+/** Aviso cuando a la cuenta le queda una semana o menos. */
+function expiryText(a: Account | null | undefined): string | null {
+  if (!a?.exp_date) return null
+  const end = a.exp_date * 1000
+  const day = (t: number) => new Date(t).setHours(0, 0, 0, 0)
+  if (end <= Date.now()) return 'Tu cuenta ha caducado'
+  const days = Math.round((day(end) - day(Date.now())) / 86400000)
+  if (days > 7) return null
+  return days <= 0 ? 'Tu cuenta caduca hoy' : days === 1 ? 'Tu cuenta caduca mañana' : `Tu cuenta caduca en ${days} días`
+}
+
+const EXPIRY_KEY = 'carlatv:expiry'
+function ExpiryNotice({ check }: { check: number }) {
+  const { pid, account: first } = useApp()
+  const [renewed, setRenewed] = useState<{ pid: string; account: Account } | null>(null)
+  const [closed, setClosed] = useState(() => localStorage.getItem(EXPIRY_KEY))
+  const account = renewed?.pid === pid ? renewed.account : first
+  const text = expiryText(account)
+  const warned = !!text
+
+  // con el aviso puesto, al volver a la app miramos si ya se ha renovado
+  useEffect(() => {
+    if (!check || !warned) return
+    let off = false
+    api.account(pid).then((account) => !off && setRenewed({ pid, account }), () => {})
+    return () => {
+      off = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pid, check])
+
+  const id = `${pid}:${text}`
+  if (!text || !account?.exp_date || closed === id) return null
+  return (
+    <div className="fresh-banner" role="status" style={{ cursor: 'default' }}>
+      <Icon name="bell" size={20} />
+      <span>
+        <strong>{text}</strong>
+        <span className="muted small">
+          {new Date(account.exp_date * 1000).toLocaleString('es', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })} · Renuévala con tu proveedor
+        </span>
+      </span>
+      <button
+        className="icon-btn small"
+        aria-label="Cerrar aviso"
+        onClick={() => {
+          localStorage.setItem(EXPIRY_KEY, id)
+          setClosed(id)
+        }}
+      >
+        <Icon name="close" size={16} />
+      </button>
+    </div>
+  )
+}
 
 export function Home({ visible }: { visible: boolean }) {
   const { pid, playlist, play } = useApp()
@@ -173,6 +229,8 @@ export function Home({ visible }: { visible: boolean }) {
           <Icon name="layers" size={26} /> Series
         </button>
       </nav>
+
+      <ExpiryNotice check={attempt} />
 
       <Reminders />
 
