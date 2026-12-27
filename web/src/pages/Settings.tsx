@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, type Account } from '../api'
+import { api, formatTime, type Account } from '../api'
 import { ServerBackend } from '../backend/server'
 import { Icon } from '../components/Icon'
 import { useApp } from '../ctx'
@@ -9,6 +9,7 @@ import { appVersion, checkUpdate, forceReload } from '../update'
 import relayCode from '../relay/worker.js?raw'
 import { forgetTv, linkedTv, pairTv, tvLinkAvailable } from '../tvlink'
 import { isTv } from '../tv'
+import { clearCuts, cuts } from '../playlog'
 
 const LANGS = ['', 'ES', 'EN', 'FR', 'IT', 'DE', 'PT', 'AR', 'LAT']
 
@@ -118,6 +119,8 @@ export function Settings() {
       <CatalogSection pid={pid} />
 
       {api.mode === 'direct' && <RelaySection />}
+
+      <CutsSection />
 
       <AppSection />
 
@@ -555,6 +558,37 @@ function RelaySection() {
         </>
       )}
       {msg && <p className="muted small">{msg}</p>}
+    </section>
+  )
+}
+
+/** Por qué se han parado los últimos vídeos. */
+function CutsSection() {
+  const [list, setList] = useState(cuts)
+  if (!list.length) return null
+  return (
+    <section className="card">
+      <h2>Cortes recientes</h2>
+      <p className="muted small">Si un vídeo se corta a menudo, esto dice por qué. Se guarda solo en este dispositivo.</p>
+      {list.map((c) => (
+        <p key={`${c.at}:${c.pos}`} className="small">
+          <strong>
+            {new Date(c.at).toLocaleString('es-ES', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} · {formatTime(c.pos)}
+          </strong>{' '}
+          {c.title}
+          <br />
+          <span className="muted">{c.why}</span>
+        </p>
+      ))}
+      <button
+        className="btn small ghost"
+        onClick={() => {
+          clearCuts()
+          setList([])
+        }}
+      >
+        Borrar
+      </button>
     </section>
   )
 }
