@@ -111,12 +111,20 @@ export function Home({ visible }: { visible: boolean }) {
   // La app instalada no se recarga al volver a ella: refrescamos Inicio al
   // recuperarla y cuando termina de renovarse el catálogo en segundo plano.
   useEffect(() => {
-    const reload = () => setAttempt((n) => n + 1)
+    // viendo un vídeo no: cargaría el catálogo entero en memoria. Se hace al cerrarlo
+    let pending = 0
+    const reload = () => {
+      clearInterval(pending)
+      pending = 0
+      if (!document.querySelector('.player')) return setAttempt((n) => n + 1)
+      pending = window.setInterval(() => !document.querySelector('.player') && reload(), 2000)
+    }
     const onShow = () => document.visibilityState === 'visible' && reload()
     const onCatalog = (e: Event) => (e as CustomEvent<string>).detail === pid && reload()
     document.addEventListener('visibilitychange', onShow)
     window.addEventListener(CATALOG_EVENT, onCatalog)
     return () => {
+      clearInterval(pending)
       document.removeEventListener('visibilitychange', onShow)
       window.removeEventListener(CATALOG_EVENT, onCatalog)
     }

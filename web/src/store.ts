@@ -171,7 +171,7 @@ function load(): State {
 let state: State = load()
 const listeners = new Set<() => void>()
 
-function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
+function set(patch: Partial<State> | ((s: State) => Partial<State>), quiet = false) {
   const p = typeof patch === 'function' ? patch(state) : patch
   state = { ...state, ...p }
   // varios cambios seguidos (marcar una temporada entera) se guardan de una vez
@@ -179,7 +179,7 @@ function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
     saving = true
     queueMicrotask(persist)
   }
-  listeners.forEach((l) => l())
+  if (!quiet) listeners.forEach((l) => l())
 }
 
 let saving = false
@@ -299,14 +299,15 @@ export const store = {
       }
     })
   },
-  saveProgress(pid: string, p: Progress) {
+  /** `quiet`: se guarda sin avisar a las pantallas (mientras se ve el vídeo no se ven) */
+  saveProgress(pid: string, p: Progress, quiet = false) {
     set((s) => {
       const map = { ...(s.progress[pid] ?? {}) }
       map[itemKey(p.kind, p.id)] = p
       // limitamos el historial a 200 entradas
       const entries = Object.entries(map).sort((a, b) => b[1].updated - a[1].updated)
       return { progress: { ...s.progress, [pid]: Object.fromEntries(entries.slice(0, 200)) } }
-    })
+    }, quiet)
   },
   /** Marca (o desmarca) algo como visto; al marcarlo se borra su progreso. */
   setWatched(pid: string, kind: Kind, id: number, on: boolean, series?: SeriesRef) {
