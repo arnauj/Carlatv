@@ -19,6 +19,7 @@ interface Beat {
   at: number
   hidden: boolean
   paused: boolean
+  info?: string
   req: PlayRequest
 }
 
@@ -55,10 +56,10 @@ document.addEventListener('visibilitychange', () => {
   })
 })
 
-export function rememberPlaying(pid: string, req: PlayRequest, position?: number, paused = false) {
+export function rememberPlaying(pid: string, req: PlayRequest, now: { position?: number; paused: boolean; info?: string }) {
   // la lista de canales puede ser enorme: solo hace falta para cambiar de canal
   const channels = req.channels && req.channels.length <= 300 ? req.channels : undefined
-  const beat: Beat = { pid, at: Date.now(), hidden: document.hidden, paused, req: { ...req, channels, resume: position ?? req.resume } }
+  const beat: Beat = { pid, at: Date.now(), hidden: document.hidden, paused: now.paused, info: now.info, req: { ...req, channels, resume: now.position ?? req.resume } }
   const text = JSON.stringify(beat)
   quiet(() => {
     sessionStorage.removeItem(LEFT)
@@ -85,7 +86,7 @@ export function takeInterrupted(pid: string): PlayRequest | null {
   // si se acaba de cerrar otra vez nada más volver, no insistimos con el mismo vídeo
   const last = cuts()[0]
   const again = !!last?.why.startsWith('El sistema cerró') && b.at - last.at < 60000
-  const log = (why: string) => logCut(b.req.subtitle ?? b.req.title, b.req.resume ?? 0, why, b.at)
+  const log = (why: string) => logCut(b.req.subtitle ?? b.req.title, b.req.resume ?? 0, b.info ? `${why} (${b.info})` : why, b.at)
   if (same) {
     if (age >= MAX_AGE) return null
     log(left ? 'La página se recargó' : 'El sistema cerró la página (memoria) y se volvió a abrir')

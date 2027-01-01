@@ -27,6 +27,7 @@ import { isKey, isTv, KEY } from '../tv'
 import { logCut } from '../playlog'
 import { normalizeServerUrl } from '../backend'
 import { nextEpisode } from '../seriesPlan'
+import { SubTracks } from '../subs'
 import { forgetPlaying, rememberPlaying } from '../session'
 import { forgetTv, isReceiver, linkedTv, pairTv, playOnTv, REMOTE_EVENT, sendTv, slimRequest, STATUS_EVENT, tvLinkAvailable, tvState, type LinkedTv, type TvMsg, type TvStatus } from '../tvlink'
 
@@ -160,8 +161,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const [audioPick, setAudioPick] = useState<number | null>(null)
   /** subtítulo elegido por el usuario en este vídeo */
   const subPick = useRef<string | null>(null)
-  const subTT = useRef(new Map<number, TextTrack>())
-  const cueSeen = useRef(new Set<string>())
+  const subsRef = useRef<SubTracks | null>(null)
   const trackCtl = useRef<{ audio: (id: string) => void; sub: (id: string) => void } | null>(null)
   const prefDone = useRef({ audio: false, sub: false })
 
@@ -698,9 +698,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         const airplayUrl = airplaySupported ? hlsUrlFor(src) : null
         airplayRef.current = !!airplayUrl
         airplayUrlRef.current = airplayUrl
-        const showSub = (id: string) => {
-          for (const [n, tt] of subTT.current) tt.mode = String(n) === id ? 'showing' : 'hidden'
-        }
+        const subTracks = (subsRef.current ??= new SubTracks(v))
+        const showSub = (id: string) => subTracks.show(id)
         trackCtl.current = {
           audio: (id) => {
             setAudioPick(+id)
@@ -718,12 +717,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           audioLang,
           onTracks: (aud, subs, sel) => {
             if (cancelled) return
-            subs.forEach((t, i) => {
-              if (subTT.current.has(t.number)) return
-              const tt = v.addTextTrack('subtitles', trackLabel(t.name, t.language, i), langCode(t.language))
-              tt.mode = 'hidden'
-              subTT.current.set(t.number, tt)
-            })
+            subs.forEach((t, i) => subTracks.register(t.number, trackLabel(t.name, t.language, i), langCode(t.language)))
             const audios: TrackOpt[] = aud.map((t, i) => ({
               id: String(t.number),
               label: trackLabel(t.name, t.language, i, t.channels) + (audioSupported(t.codec) ? '' : ' · no suena aquí'),
@@ -744,17 +738,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
             showSub(sub)
             setTracks({ audios, audio: sel === null ? null : String(sel), subs: so, sub })
           },
-          onCue: (n, s, e, text) => {
-            const tt = subTT.current.get(n)
-            const k = `${n}:${Math.round(s * 1000)}`
-            if (!tt || cueSeen.current.has(k)) return
-            cueSeen.current.add(k)
-            try {
-              tt.addCue(new VTTCue(s, e, text))
-            } catch {
-              /* cue no válido */
-            }
-          },
+          onCue: (n, s, e, text) => subTracks.add(n, s, e, text),
           onError: (m, decode) => {
             if (!cancelled && !recoverVod(!!decode, m)) {
               setError(m)
@@ -971,7 +955,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     watchedDone.current = true
     store.setWatched(pid, req.kind, req.id, true, req.series)
   }, [live, catchup, pid, req])
-  const saveProgress = useCallback(() => {
+  const saveProgress = useCallback((quiet = false) => {
     if (live || catchup || !position || position < 5) return
     const total = duration || 0
     // los créditos no cuentan: a partir del 95 % lo damos por visto
@@ -988,16 +972,27 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       updated: Date.now(),
       series: req.series,
       sub: req.subtitle,
-    })
+    }, quiet)
   }, [live, catchup, position, duration, pid, req, markWatched])
 
   const saveRef = useRef(saveProgress)
   saveRef.current = saveProgress
   useEffect(() => {
-    const keep = () => !isReceiver && rememberPlaying(pid, req, live ? undefined : localPos.current, !!video.current?.paused)
+    const opened = Date.now()
+    const mins = (ms: number) => Math.round(ms / 60000)
+    /** si el sistema cierra la app, esto queda en el registro para saber qué había en marcha */
+    const info = () =>
+      [
+        `vídeo ${mins(Date.now() - opened)} min`,
+        `app ${mins(performance.now())} min`,
+        mkvRef.current ? mkvRef.current.stats : 'directo',
+        `${subsRef.current?.count ?? 0} subt.`,
+      ].join(', ')
+    const keep = () =>
+      !isReceiver && rememberPlaying(pid, req, { position: live ? undefined : localPos.current, paused: !!video.current?.paused, info: info() })
     keep()
     const t = setInterval(() => {
-      saveRef.current()
+      saveRef.current(true) // sin repintar las pantallas de detrás
       keep()
     }, 5000)
     return () => {
