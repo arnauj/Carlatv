@@ -80,6 +80,7 @@ El Apple TV no abre `.mkv`, y el MP4 que el iPhone fabrica en el navegador no se
 - Necesita PHP 8.1+ con curl. Guarda la cabecera y el índice de cada vídeo en la carpeta temporal del sistema y pide al proveedor de uno en uno (bloqueo por fichero), porque muchas cuentas solo admiten una conexión.
 - Solo acepta direcciones Xtream de vídeo (`/movie/…/N.mkv`, `/series/…/N.mkv`) y no IPs privadas. Para limitarlo a tu proveedor, crea `hls-config.php` con `<?php return ['hosts' => ['tu.proveedor.com']];`.
 - La app comprueba `hls.php?a=ping` al abrirse. Si existe, en Safari añade la lista HLS como segunda fuente del vídeo: el iPhone reproduce el `.mkv` convertido localmente y, al elegir AirPlay, Safari pasa la lista HLS al Apple TV. Mientras se ve en la tele, el iPhone deja de descargar.
+- También sirve para ver los `.mkv` en el propio iPhone sin que el vídeo pase por la memoria de la página (iOS cierra la app si gasta demasiada). Ajustes → Reproducción → «Vídeos .mkv»: en automático se usa después de que el sistema haya cerrado la app viendo un vídeo; si el hosting falla, se vuelve a convertir en el iPhone. `a=info` da las pistas y `a=cues` los subtítulos de lo ya servido.
 - El Apple TV no ejecuta JavaScript: cualquier protección antibots del hosting (pantallas «One moment, please…») tiene que estar desactivada para el subdominio.
 - El vídeo pasa dos veces por el hosting (entrada y salida): cuenta para el tráfico del plan.
 

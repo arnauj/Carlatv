@@ -101,6 +101,25 @@ export function Settings() {
           </span>
           <input type="checkbox" checked={settings.autoNext} onChange={(e) => store.setSettings({ autoNext: e.target.checked })} />
         </label>
+        {'ManagedMediaSource' in window && (
+          <label className="toggle">
+            <span>
+              <strong>Vídeos .mkv</strong>
+              <span className="muted small block">
+                En automático, si el sistema ha cerrado la app viendo un vídeo, los siguientes pasan por el hosting: gasta mucha menos memoria aquí.
+              </span>
+            </span>
+            <select
+              className="mini-select"
+              value={settings.mkvVia}
+              onChange={(e) => store.setSettings({ mkvVia: e.target.value as 'auto' | 'local' | 'host' })}
+            >
+              <option value="auto">Automático</option>
+              <option value="host">Por el hosting</option>
+              <option value="local">En el iPhone</option>
+            </select>
+          </label>
+        )}
         <label className="toggle">
           <span>
             <strong>Modo compatible siempre</strong>

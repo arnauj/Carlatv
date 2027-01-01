@@ -66,6 +66,8 @@ export interface Settings {
   subLang: string
   /** pasar solo al siguiente episodio */
   autoNext: boolean
+  /** .mkv en el iPhone: convertir aquí, en el hosting, o decidirlo solo */
+  mkvVia: 'auto' | 'local' | 'host'
 }
 
 /** Serie en «Mi lista»: avisamos cuando tenga episodios nuevos. */
@@ -152,7 +154,7 @@ export const defaults: State = {
   follows: {},
   intros: {},
   reminders: [],
-  settings: { lang: '', sortMovies: 'added', sortSeries: 'added', sortSearch: '', forceCompat: false, server: { url: '', token: null }, relay: { url: '', key: '' }, audioLang: 'es', subLang: '', autoNext: true },
+  settings: { lang: '', sortMovies: 'added', sortSeries: 'added', sortSearch: '', forceCompat: false, server: { url: '', token: null }, relay: { url: '', key: '' }, audioLang: 'es', subLang: '', autoNext: true, mkvVia: 'auto' },
 }
 
 function load(): State {

@@ -6,7 +6,7 @@
 // cierre la app entera. Para salir de la app primero hay que ocultarla: si la
 // última señal es de la app a la vista, no la has cerrado tú.
 import type { PlayRequest } from './ctx'
-import { cuts, logCut } from './playlog'
+import { cuts, logCut, markKilled } from './playlog'
 
 const KEY = 'carlatv:playing'
 const LEFT = 'carlatv:left'
@@ -90,6 +90,7 @@ export function takeInterrupted(pid: string): PlayRequest | null {
   if (same) {
     if (age >= MAX_AGE) return null
     log(left ? 'La página se recargó' : 'El sistema cerró la página (memoria) y se volvió a abrir')
+    if (!left) markKilled()
     if (!left && again) return null
     return { ...b.req, interrupted: left ? 'reload' : 'crash' }
   }
@@ -98,5 +99,6 @@ export function takeInterrupted(pid: string): PlayRequest | null {
     return null
   }
   log('El sistema cerró la app entera mientras la usabas')
+  markKilled()
   return age < MAX_AGE_CLOSED && !again ? { ...b.req, interrupted: 'crash' } : null
 }

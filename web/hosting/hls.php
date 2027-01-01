@@ -10,7 +10,10 @@
 //   hls.php?u=<url del vídeo en base64url>            → lista .m3u8
 //   hls.php?u=…&a=init                                → segmento de inicio
 //   hls.php?u=…&a=seg&n=<n>                           → trozo n
+//   hls.php?u=…&a=info                                → pistas de audio y subtítulos (JSON)
+//   hls.php?u=…&a=cues&t=<pista>&from=<s>&to=<s>      → subtítulos de los trozos ya servidos
 //   hls.php?a=ping                                    → comprobación
+// Opcionales: &audio=<pista> y &lang=<es|en|…> para elegir el audio.
 //
 // Solo acepta direcciones de vídeo con forma Xtream (/movie/…, /series/…)
 // terminadas en .mkv, y solo devuelve vídeo reempaquetado: no sirve como
@@ -109,7 +112,12 @@ function cache_dir(): string
     }
     fail(500, 'Sin carpeta temporal');
 }
-$CACHE = cache_dir() . '/' . hash('sha256', $src) . '.json';
+// audio elegido: cada elección tiene su propia ficha
+$AUDIO = max(0, (int) ($_GET['audio'] ?? 0));
+$LANG = preg_match('/^[a-z]{2}$/', (string) ($_GET['lang'] ?? '')) ? $_GET['lang'] : '';
+$BASE = cache_dir() . '/' . hash('sha256', $src);
+$CACHE = $BASE . ($AUDIO || $LANG ? "-$AUDIO$LANG" : '') . '.json';
+$SUBS = $BASE . '.subs';
 
 /**
  * Limpieza del caché (de vez en cuando): fuera lo que lleva 2 días sin usarse,
@@ -118,7 +126,7 @@ $CACHE = cache_dir() . '/' . hash('sha256', $src) . '.json';
 function cleanup_cache(string $dir): void
 {
     if (random_int(0, 25) !== 0) return;
-    $files = glob($dir . '/*.{json,lock,tmp}', GLOB_BRACE) ?: [];
+    $files = glob($dir . '/*.{json,lock,tmp,subs}', GLOB_BRACE) ?: [];
     $keep = [];
     foreach ($files as $f) {
         $m = @filemtime($f) ?: 0;
@@ -130,7 +138,6 @@ function cleanup_cache(string $dir): void
         asort($keep);
         foreach (array_slice(array_keys($keep), 0, count($keep) - 400) as $f) {
             @unlink($f);
-            @unlink($f . '.lock');
         }
     }
 }
@@ -224,7 +231,7 @@ final class Net
 const ID_EBML = 0x1a45dfa3, ID_SEGMENT = 0x18538067, ID_SEEKHEAD = 0x114d9b74, ID_SEEK = 0x4dbb,
     ID_SEEKID = 0x53ab, ID_SEEKPOS = 0x53ac, ID_INFO = 0x1549a966, ID_TCSCALE = 0x2ad7b1, ID_DURATION = 0x4489,
     ID_TRACKS = 0x1654ae6b, ID_TRACKENTRY = 0xae, ID_TRACKNUMBER = 0xd7, ID_TRACKTYPE = 0x83, ID_FLAGDEFAULT = 0x88,
-    ID_CODECID = 0x86, ID_CODECPRIVATE = 0x63a2, ID_DEFAULTDURATION = 0x23e383, ID_LANGUAGE = 0x22b59c,
+    ID_NAME = 0x536e, ID_BLOCKDURATION = 0x9b, ID_CODECID = 0x86, ID_CODECPRIVATE = 0x63a2, ID_DEFAULTDURATION = 0x23e383, ID_LANGUAGE = 0x22b59c,
     ID_VIDEO = 0xe0, ID_PIXELWIDTH = 0xb0, ID_PIXELHEIGHT = 0xba, ID_AUDIO = 0xe1, ID_SAMPLINGFREQ = 0xb5,
     ID_CHANNELS = 0x9f, ID_CONTENTENCODINGS = 0x6d80, ID_CONTENTENCODING = 0x6240, ID_CONTENTCOMPRESSION = 0x5034,
     ID_COMPALGO = 0x4254, ID_COMPSETTINGS = 0x4255, ID_CLUSTER = 0x1f43b675, ID_TIMECODE = 0xe7,
@@ -298,18 +305,33 @@ function ebml_children(string $b, int $start, int $end): array
     return $out;
 }
 
+/** Subtítulos de texto (los de imagen no se pueden pintar en la app). */
+function is_text_sub(array $t): bool
+{
+    return $t['type'] === 17 && preg_match('#^S_TEXT/(UTF8|ASS|SSA|WEBVTT)$#', $t['codec']) === 1;
+}
+
+/** "spa", "es-ES", "cas"… → "es" */
+function lang2(string $l): string
+{
+    $l = strtolower($l);
+    $map = ['spa' => 'es', 'esp' => 'es', 'cas' => 'es', 'eng' => 'en', 'fre' => 'fr', 'fra' => 'fr', 'ger' => 'de', 'deu' => 'de', 'ita' => 'it', 'por' => 'pt', 'cat' => 'ca'];
+    return $map[substr($l, 0, 3)] ?? substr($l, 0, 2);
+}
+
 function parse_tracks(string $b, int $start, int $end): array
 {
     $out = [];
     foreach (ebml_children($b, $start, $end) as [$id, $pos, $size]) {
         if ($id !== ID_TRACKENTRY) continue;
         $t = ['number' => 0, 'type' => 0, 'codec' => '', 'priv' => null, 'width' => 0, 'height' => 0,
-            'rate' => 8000, 'channels' => 1, 'defdur' => null, 'lang' => 'eng', 'default' => true, 'strip' => null];
+            'rate' => 8000, 'channels' => 1, 'defdur' => null, 'lang' => 'eng', 'default' => true, 'strip' => null, 'name' => ''];
         foreach (ebml_children($b, $pos, $pos + $size) as [$cid, $cp, $cs]) {
             switch ($cid) {
                 case ID_TRACKNUMBER: $t['number'] = ebml_uint($b, $cp, $cs); break;
                 case ID_TRACKTYPE: $t['type'] = ebml_uint($b, $cp, $cs); break;
                 case ID_CODECID: $t['codec'] = rtrim(substr($b, $cp, $cs), "\0"); break;
+                case ID_NAME: $t['name'] = rtrim(substr($b, $cp, $cs), "\0"); break;
                 case ID_CODECPRIVATE: $t['priv'] = substr($b, $cp, $cs); break;
                 case ID_DEFAULTDURATION: $t['defdur'] = ebml_uint($b, $cp, $cs) / 1e9; break;
                 case ID_LANGUAGE: $t['lang'] = rtrim(substr($b, $cp, $cs), "\0"); break;
@@ -344,13 +366,13 @@ function parse_tracks(string $b, int $start, int $end): array
                     break;
             }
         }
-        if ($t['type'] === 1 || $t['type'] === 2) $out[] = $t;
+        if ($t['type'] === 1 || $t['type'] === 2 || is_text_sub($t)) $out[] = $t;
     }
     return $out;
 }
 
 /** Cabecera, pistas, índice y lista de trozos. */
-function analyze(Net $net): array
+function analyze(Net $net, int $wantAudio, string $wantLang): array
 {
     [$head, $total] = $net->range(0, HEAD_BYTES);
     $e = ebml_header($head, 0);
@@ -420,10 +442,8 @@ function analyze(Net $net): array
     }
     if (!$video) fail(415, 'El códec de vídeo no es compatible con AirPlay');
     $okAudio = fn($t) => $t['type'] === 2 && (str_starts_with($t['codec'], 'A_AAC') || in_array($t['codec'], ['A_AC3', 'A_EAC3', 'A_MPEG/L3'], true));
-    $score = function ($t) {
-        $l = strtolower($t['lang']);
-        return (in_array($l, ['spa', 'es', 'esp', 'es-es', 'cas'], true) ? 2 : 0) + ($t['default'] ? 1 : 0);
-    };
+    $score = fn($t) => ($wantAudio && $t['number'] === $wantAudio ? 4 : 0)
+        + (lang2($t['lang']) === ($wantLang ?: 'es') ? 2 : 0) + ($t['default'] ? 1 : 0);
     foreach ($info['tracks'] as $t) {
         if ($okAudio($t) && (!$audio || $score($t) > $score($audio))) $audio = $t;
     }
@@ -432,6 +452,7 @@ function analyze(Net $net): array
 
     // índice de saltos → trozos
     $cues = [];
+    $other = []; // marcas de otras pistas (subtítulos): cortar ahí partiría una escena
     if ($info['cuesPos'] !== null) {
         [$hb] = $net->range($info['cuesPos'], 16);
         $h = ebml_header($hb, 0);
@@ -441,6 +462,7 @@ function analyze(Net $net): array
                 if ($id !== ID_CUEPOINT) continue;
                 $time = 0;
                 $cpos = -1;
+                $mine = false;
                 foreach (ebml_children($b, $p, $p + $z) as [$cid, $cp, $cs]) {
                     if ($cid === ID_CUETIME) $time = ebml_uint($b, $cp, $cs);
                     if ($cid === ID_CUETRACKPOS) {
@@ -451,10 +473,15 @@ function analyze(Net $net): array
                             if ($tid === ID_CUECLUSTERPOS) $cl = ebml_uint($b, $tp, $ts);
                         }
                         if ($cl >= 0 && ($trk === $video['number'] || $cpos < 0)) $cpos = $cl;
+                        if ($cl >= 0 && $trk === $video['number']) $mine = true;
                     }
                 }
-                if ($cpos >= 0) $cues[] = [$time * $info['tcscale'] / 1e9, $segStart + $cpos];
+                if ($cpos < 0) continue;
+                $cue = [$time * $info['tcscale'] / 1e9, $segStart + $cpos];
+                if ($mine) $cues[] = $cue;
+                else $other[] = $cue;
             }
+            if (count($cues) < 2) $cues = array_merge($cues, $other);
         }
     }
     usort($cues, fn($a, $b) => $a[0] <=> $b[0]);
@@ -572,11 +599,13 @@ function read_samples(Net $net, array $info, int $from, int $to, array $want): a
             } else {
                 $blk = null;
                 $ref = false;
+                $dur = 0.0;
                 foreach (ebml_children($body, 0, $size) as [$cid, $cp, $cs]) {
                     if ($cid === ID_BLOCK) $blk = substr($body, $cp, $cs);
                     if ($cid === ID_REFERENCEBLOCK) $ref = true;
+                    if ($cid === ID_BLOCKDURATION) $dur = ebml_uint($body, $cp, $cs) * $info['tcscale'] / 1e9;
                 }
-                if ($blk !== null) block($blk, !$ref, $clusterTc, $info, $tracks, $out);
+                if ($blk !== null) block($blk, !$ref, $clusterTc, $info, $tracks, $out, $dur);
             }
             $consume($hl + $size);
             continue;
@@ -592,7 +621,7 @@ function read_samples(Net $net, array $info, int $from, int $to, array $want): a
     return $out;
 }
 
-function block(string $b, bool $key, int $clusterTc, array $info, array $tracks, array &$out): void
+function block(string $b, bool $key, int $clusterTc, array $info, array $tracks, array &$out, float $dur = 0.0): void
 {
     $tn = ebml_vint($b, 0);
     $num = $tn[0];
@@ -636,7 +665,7 @@ function block(string $b, bool $key, int $clusterTc, array $info, array $tracks,
         $data = substr($b, $p, $s);
         $p += $s;
         if ($t['strip'] !== null) $data = $t['strip'] . $data;
-        $out[$num][] = [$pts + $i * $step, $key || $t['type'] === 2, $data];
+        $out[$num][] = [$pts + $i * $step, $key || $t['type'] === 2, $data, $dur];
     }
 }
 
@@ -857,6 +886,19 @@ function video_samples(array $s, float $fallback): array
     return $out;
 }
 
+/** Apunta los subtítulos de un trozo (una línea por trozo, una sola vez). */
+function save_subs(string $file, int $n, array $subs, array $samples): void
+{
+    $c = [];
+    foreach ($subs as $t) {
+        foreach ($samples[$t['number']] ?? [] as [$pts, , $text, $dur]) $c[] = [$t['number'], round($pts, 3), round($pts + ($dur > 0 ? $dur : 3), 3), $text];
+    }
+    if (!$c) return;
+    foreach (@file($file) ?: [] as $line) if (str_starts_with($line, "{\"n\":$n,")) return;
+    $row = ['n' => $n, 'from' => min(array_column($c, 1)), 'to' => max(array_column($c, 2)), 'c' => $c];
+    @file_put_contents($file, json_encode($row, JSON_INVALID_UTF8_SUBSTITUTE) . "\n", FILE_APPEND);
+}
+
 /** Muestras de audio → tramos continuos de [datos, dts, duración, 0, true]. */
 function audio_runs(array $s, int $ts, int $per): array
 {
@@ -880,14 +922,32 @@ function audio_runs(array $s, int $ts, int $per): array
 
 // ---------- peticiones ----------
 
+// subtítulos de lo ya servido: se guardan al leer cada trozo, sin pedir nada más
+// al proveedor (por eso no hace falta esperar turno)
+if ($action === 'cues') {
+    $trk = (int) ($_GET['t'] ?? 0);
+    $from = (float) ($_GET['from'] ?? 0);
+    $to = (float) ($_GET['to'] ?? 0);
+    $out = [];
+    foreach (@file($SUBS, FILE_IGNORE_NEW_LINES) ?: [] as $line) {
+        $l = json_decode($line, true);
+        if (!is_array($l) || $l['to'] < $from || $l['from'] > $to) continue;
+        foreach ($l['c'] as $c) if ($c[0] === $trk && $c[2] >= $from && $c[1] <= $to) $out[] = [$c[1], $c[2], $c[3]];
+    }
+    header('Content-Type: application/json');
+    header('Cache-Control: no-store');
+    echo json_encode($out, JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+}
+
 // una petición al proveedor cada vez: la cuenta solo admite una conexión y el
 // receptor suele pedir varios trozos a la vez
-$lock = fopen($CACHE . '.lock', 'c');
+$lock = fopen($BASE . '.lock', 'c');
 if ($lock) flock($lock, LOCK_EX);
 
 $net = new Net($src);
 $meta = null;
-if (is_file($CACHE) && ($j = json_decode((string) file_get_contents($CACHE), true)) && ($j['v'] ?? 0) === 2) {
+if (is_file($CACHE) && ($j = json_decode((string) file_get_contents($CACHE), true)) && ($j['v'] ?? 0) === 3) {
     @touch($CACHE); // en uso: que la limpieza no lo borre
     $meta = $j;
     foreach ($meta['tracks'] as &$t) {
@@ -903,7 +963,7 @@ $save = function () use (&$meta, $net, $CACHE) {
     $meta['final'] = $net->final;
     $meta['resolvedAt'] = $net->resolvedAt;
     $m = $meta;
-    $m['v'] = 2;
+    $m['v'] = 3;
     $m['final'] = $net->final;
     $m['resolvedAt'] = $net->resolvedAt;
     foreach ($m['tracks'] as &$t) {
@@ -911,14 +971,14 @@ $save = function () use (&$meta, $net, $CACHE) {
         $t['strip'] = $t['strip'] !== null ? base64_encode($t['strip']) : null;
     }
     unset($t);
-    @file_put_contents($CACHE . '.tmp', json_encode($m));
+    @file_put_contents($CACHE . '.tmp', json_encode($m, JSON_INVALID_UTF8_SUBSTITUTE));
     @rename($CACHE . '.tmp', $CACHE);
 };
 cleanup_cache(dirname($CACHE));
 
 try {
     if (!$meta) {
-        $meta = analyze($net);
+        $meta = analyze($net, $AUDIO, $LANG);
         $save();
     }
     $tracks = [];
@@ -926,7 +986,7 @@ try {
     $v = $tracks[$meta['video']];
     $a = $meta['audio'] !== null ? $tracks[$meta['audio']] : null;
     $segs = $meta['segs'];
-    $q = 'u=' . rawurlencode((string) $_GET['u']);
+    $q = 'u=' . rawurlencode((string) $_GET['u']) . ($AUDIO ? "&audio=$AUDIO" : '') . ($LANG ? "&lang=$LANG" : '');
 
     // descripción de las pistas (el audio Dolby necesita una trama para su configuración)
     $muxInfo = function () use (&$meta, $net, $v, $a, $save) {
@@ -957,6 +1017,20 @@ try {
         echo "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n",
             sprintf('#EXT-X-STREAM-INF:BANDWIDTH=%d,CODECS="%s",RESOLUTION=%dx%d', $bw, $codecs, $v['width'], $v['height']), "\n",
             'hls.php?', $q, "&a=media\n";
+        exit;
+    }
+
+    if ($action === 'info') {
+        $muxInfo();
+        $list = [];
+        foreach ($meta['tracks'] as $t) {
+            if ($t['type'] === 1) continue;
+            $list[] = ['number' => $t['number'], 'type' => $t['type'] === 2 ? 'audio' : 'subtitle', 'codec' => $t['codec'],
+                'name' => $t['name'], 'language' => $t['lang'], 'channels' => $t['channels']];
+        }
+        header('Content-Type: application/json');
+        header('Cache-Control: no-store');
+        echo json_encode(['tracks' => $list, 'audio' => $meta['mux']['a'] ? $meta['audio'] : null, 'duration' => $meta['duration']], JSON_INVALID_UTF8_SUBSTITUTE);
         exit;
     }
 
@@ -1001,7 +1075,10 @@ try {
         $to = $segs[$n + 1][1] ?? $meta['end'];
         $want = [$v['number']];
         if ($mux['a']) $want[] = $a['number'];
+        $subs = array_values(array_filter($meta['tracks'], 'is_text_sub'));
+        foreach ($subs as $t) $want[] = $t['number'];
         $s = read_samples($net, $meta, $from, $to, $want);
+        save_subs($SUBS, $n, $subs, $s);
         $vs = video_samples($s[$v['number']], (float) ($v['defdur'] ?? 0));
         $body = '';
         $seq = $n * 64 + 1;
