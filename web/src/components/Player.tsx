@@ -6,7 +6,7 @@ import { store, useStore, type Playlist } from '../store'
 import { Icon } from './Icon'
 import { SeekBar } from './SeekBar'
 import { ChannelRow, channelKey } from './Cards'
-import { audioSupported, langCode, MkvPlayer, mseAvailable } from '../mkv/player'
+import { audioSupported, langCode, MkvPlayer, mseAvailable, subtitleText } from '../mkv/player'
 import {
   defaultSub,
   hlsTracks,
@@ -20,19 +20,20 @@ import {
   type TrackOpt,
   type TrackState,
 } from './tracks'
-import { hlsKnown, hlsUrlFor, probeHls } from '../hlsBridge'
+import { hlsKnown, hlsUrlFor, hostBroken, hostCues, hostInfo, markHostBroken, probeHls, withAudio } from '../hlsBridge'
 import { cachedCheck, checkLive, problemText, rememberCheck } from '../liveCheck'
 import { castLoad, castPause, castSeek, castStop, castToggle, initCast, onCast, requestCast, type CastState } from '../cast'
 import { isKey, isTv, KEY } from '../tv'
-import { logCut } from '../playlog'
+import { logCut, wasKilled } from '../playlog'
 import { normalizeServerUrl } from '../backend'
 import { nextEpisode } from '../seriesPlan'
 import { SubTracks } from '../subs'
 import { forgetPlaying, rememberPlaying } from '../session'
 import { forgetTv, isReceiver, linkedTv, pairTv, playOnTv, REMOTE_EVENT, sendTv, slimRequest, STATUS_EVENT, tvLinkAvailable, tvState, type LinkedTv, type TvMsg, type TvStatus } from '../tvlink'
 
-/** direct: el navegador abre el fichero · compat: remux en el servidor · mse: remux .mkv en el propio navegador */
-type Mode = 'direct' | 'compat' | 'mse'
+/** direct: el navegador abre el fichero · compat: remux en el servidor · mse: remux .mkv en el propio navegador ·
+ *  host: el .mkv llega como HLS desde el hosting y lo reproduce el iPhone, sin pasar por la memoria de la página */
+type Mode = 'direct' | 'compat' | 'mse' | 'host'
 
 /** Se mantienen al pasar de un vídeo a otro (el reproductor se vuelve a montar). */
 let keptRate = 1
@@ -80,6 +81,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
   const forceCompat = useStore((s) => s.settings.forceCompat)
   const audioLang = useStore((s) => s.settings.audioLang)
   const subLang = useStore((s) => s.settings.subLang)
+  const mkvVia = useStore((s) => s.settings.mkvVia)
   const autoNext = useStore((s) => s.settings.autoNext)
   const favs = useStore((s) => s.favorites[pid])
   // en un episodio, el corazón es el de la serie
@@ -100,7 +102,9 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     !catchup && !live && ffmpeg && (forceCompat || !directPlayable(req.ext))
       ? 'compat'
       : canMse && !directPlayable(req.ext)
-        ? 'mse'
+        ? isIOS && !hostBroken() && (mkvVia === 'host' || (mkvVia === 'auto' && wasKilled()))
+          ? 'host'
+          : 'mse'
         : 'direct'
   const [mode, setMode] = useState<Mode>(initialMode)
   /** en modo compat, segundo del contenido en el que empieza el stream */
@@ -421,7 +425,18 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     return true
   }
   /** anota por qué se ha parado (Ajustes → Cortes recientes) */
-  const note = (why: string) => logCut(req.subtitle ?? title, live ? 0 : localPos.current, mkvRef.current ? `${why} (${mkvRef.current.stats})` : why)
+  const note = (why: string) => logCut(req.subtitle ?? title, live ? 0 : localPos.current, mkvRef.current ? `${why} (${mkvRef.current.stats})` : modeRef.current === 'host' ? `${why} (por el hosting)` : why)
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  /** el hosting no ha podido: se convierte aquí, desde el mismo punto */
+  const hostToLocal = (why: string) => {
+    note(`El hosting no ha podido: ${why}. Se convierte en el iPhone`)
+    markHostBroken()
+    recoveries.current = 0
+    setNotice(null)
+    if (localPos.current > 1) setStartAt(localPos.current)
+    setMode('mse')
+  }
   /** última pausa pedida desde la app: las demás las pone el sistema */
   const askedPause = useRef(0)
   const pause = () => {
@@ -462,6 +477,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
 
     let currentSrc = ''
     let unwatch = () => {}
+    let stopHost = () => {}
     trackCtl.current = null
     /** aplica una vez el idioma preferido de audio y subtítulos */
     const applyPrefs = (st: TrackState, setA: (id: string) => void, setS: (id: string) => void) => {
@@ -480,6 +496,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         if (s !== st.sub) setS(s)
       }
     }
+    /** las pistas las ponemos nosotros (hosting), no las que vea el navegador */
+    let ownTracks = false
     const attach = (src: string, isHls: boolean, seek: number) => {
       currentSrc = src
       // Safari (iPhone/iPad) reproduce HLS de forma nativa; en el resto usamos hls.js
@@ -508,7 +526,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           h.subtitleDisplay = id !== ''
         }
         const upd = () => {
-          if (cancelled) return
+          if (cancelled || ownTracks) return
           applyPrefs(hlsTracks(h), setA, setS)
           setTracks(hlsTracks(h))
         }
@@ -548,7 +566,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         h.attachMedia(v)
       } else {
         const upd = () => {
-          if (cancelled) return
+          if (cancelled || ownTracks) return
           applyPrefs(nativeTracks(v), (id) => nativeSetAudio(v, id), (id) => nativeSetSub(v, id))
           setTracks(nativeTracks(v))
         }
@@ -623,6 +641,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         window.setTimeout(() => !cancelled && recover('error'), backoff(recoveries.current))
         return
       }
+      if (mode === 'host' && (!everPlayed.current || recoveries.current >= 2)) return hostToLocal(msg)
       // si a la segunda el navegador sigue sin poder y hay otra forma de abrirlo, se cambia abajo
       const alternative = mode === 'direct' && (ffmpeg || canMse) && decode && recoveries.current >= 2
       if (!alternative && recoverVod(decode, msg)) return
@@ -687,6 +706,79 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
           } else attach(url, true, 0)
         })
       } else attach(url, true, 0)
+    } else if (mode === 'host') {
+      setOffset(0)
+      airplayRef.current = false // aquí los errores del vídeo sí cuentan
+      setNotice((n) => (n?.startsWith('Reconectando') ? n : null))
+      const ctl = new AbortController()
+      let cueTimer = 0
+      stopHost = () => {
+        ctl.abort()
+        window.clearInterval(cueTimer)
+      }
+      const begin = () => {
+        if (cancelled) return
+        const plain = hlsUrlFor(api.playUrl(pid, req.kind, req.id, req.ext))
+        if (!plain) return setMode('mse') // aquí no hay conversor
+        const url = withAudio(plain, langCode(audioLang || 'es'), audioPick)
+        ownTracks = true
+        attach(url, true, startAt)
+        const subTracks = (subsRef.current ??= new SubTracks(v))
+        let codecs = new Map<number, string>()
+        const loadCues = () => {
+          const t = +(subPick.current || 0)
+          const codec = codecs.get(t)
+          if (!codec || v.seeking || (v.paused && v.readyState > 2 && cueTimer && subsAt === v.currentTime)) return
+          subsAt = v.currentTime
+          hostCues(url, t, subsAt - 5, subsAt + 120, ctl.signal)
+            .then((l) => {
+              if (cancelled) return
+              for (const [s, e, text] of l) {
+                const clean = subtitleText(codec, new TextEncoder().encode(text))
+                if (clean) subTracks.add(t, s, e, clean)
+              }
+            })
+            .catch(() => {})
+        }
+        let subsAt = -1
+        const pickSub = (id: string) => {
+          subPick.current = id
+          subTracks.show(id)
+          subsAt = -1
+          loadCues()
+        }
+        trackCtl.current = {
+          audio: (id) => {
+            setAudioPick(+id)
+            setStartAt(v.currentTime)
+          },
+          sub: pickSub,
+        }
+        hostInfo(url, ctl.signal)
+          .then((i) => {
+            if (cancelled) return
+            const aud = i.tracks.filter((t) => t.type === 'audio')
+            const subs = i.tracks.filter((t) => t.type === 'subtitle')
+            codecs = new Map(subs.map((t) => [t.number, t.codec]))
+            subs.forEach((t, n) => subTracks.register(t.number, trackLabel(t.name, t.language, n), langCode(t.language)))
+            const audios: TrackOpt[] = aud.map((t, n) => ({
+              id: String(t.number),
+              label: trackLabel(t.name, t.language, n, t.channels) + (audioSupported(t.codec) ? '' : ' · no suena aquí'),
+              lang: langCode(t.language),
+            }))
+            const so: TrackOpt[] = subs.map((t, n) => ({ id: String(t.number), label: trackLabel(t.name, t.language, n), lang: langCode(t.language), forced: isForced(t.name) }))
+            const aLang = audios.find((a) => a.id === String(i.audio))?.lang ?? ''
+            const pref = langCode(audioLang || 'es')
+            const fallbackSub = aLang && aLang !== pref ? so.find((s) => s.lang === pref && !s.forced)?.id : undefined
+            const sub = subPick.current ?? fallbackSub ?? defaultSub(so, subLang, aLang)
+            pickSub(sub)
+            cueTimer = window.setInterval(loadCues, 4000)
+            setTracks({ audios, audio: i.audio === null ? null : String(i.audio), subs: so, sub })
+          })
+          .catch(() => {}) // si el conversor falla, el propio vídeo dará el error
+      }
+      if (hlsKnown()) begin()
+      else probeHls().then(begin)
     } else if (mode === 'mse') {
       setOffset(0)
       setNotice((n) => (n?.startsWith('Reconectando') ? n : null))
@@ -804,6 +896,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     return () => {
       cancelled = true
       unwatch()
+      stopHost()
       mkv?.destroy()
       mkvRef.current = null
       hls.current?.destroy()
@@ -827,6 +920,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
     pending.current = null
     window.clearTimeout(settle.current)
     settle.current = 0
+    if (mode === 'host' && counted && (!everPlayed.current || recoveries.current >= 2)) return hostToLocal('no llega el vídeo')
     if (counted) {
       if (recoveries.current >= maxRecoveries) {
         setError(
@@ -885,7 +979,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       // (el conversor de .mkv ya reintenta por su cuenta; y sin Range hay que bajar
       // hasta el punto de reanudación: mientras reciba datos no está parado)
       if (mkvRef.current?.catchingUp) return (p.at = Date.now())
-      const limit = !p.played ? 35000 : live ? 12000 : mode === 'mse' ? 45000 : 20000
+      const limit = !p.played ? 35000 : live ? 12000 : mode === 'mse' ? 45000 : mode === 'host' ? 30000 : 20000
       if (Date.now() - p.at > limit) {
         p.at = Date.now()
         recover('stall')
@@ -985,7 +1079,8 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
       [
         `vídeo ${mins(Date.now() - opened)} min`,
         `app ${mins(performance.now())} min`,
-        mkvRef.current ? mkvRef.current.stats : 'directo',
+        mkvRef.current ? mkvRef.current.stats : modeRef.current === 'host' ? 'por el hosting' : 'directo',
+        ...(mkvRef.current && hlsKnown() && !hlsUrlFor(currentSrcRef.current) ? ['sin conversor en el hosting'] : []),
         `${subsRef.current?.count ?? 0} subt.`,
       ].join(', ')
     const keep = () =>
@@ -1875,6 +1970,7 @@ export function Player({ req, onClose, onNext }: { req: PlayRequest; onClose: ()
         <div className="player-actions">
           {mode === 'compat' && <span className="muted small">Modo compatible</span>}
           {mode === 'mse' && <span className="muted small">MKV → MP4</span>}
+          {mode === 'host' && <span className="muted small">MKV por el hosting</span>}
           {live && archiveDays > 0 && (
             <button className="btn small" onClick={() => setArchList(true)}>
               <Icon name="rewind" size={16} /> Anteriores

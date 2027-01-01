@@ -318,20 +318,31 @@ export async function loadCues(url: string, info: MkvInfo, signal?: AbortSignal)
     all.set(rest, b.length)
     b = all
   }
+  // las marcas de otras pistas (subtítulos) caen a mitad de una escena: solo si no hay más
+  const video = info.tracks.find((t) => t.type === 'video')?.number
   const out: [number, number][] = []
+  const other: [number, number][] = []
   for (const cp of children(b, 0, b.length)) {
     if (cp.id !== ID.CuePoint) continue
     let time = 0
     let cpos = -1
+    let mine = false
     for (const c of children(b, cp.pos, cp.pos + cp.size)) {
       if (c.id === ID.CueTime) time = readUint(b, c.pos, c.size)
-      if (c.id === ID.CueTrackPositions && cpos < 0)
-        for (const t of children(b, c.pos, c.pos + c.size))
-          if (t.id === ID.CueClusterPosition) cpos = readUint(b, t.pos, t.size)
+      if (c.id === ID.CueTrackPositions && !mine) {
+        let track = 0
+        let at = -1
+        for (const t of children(b, c.pos, c.pos + c.size)) {
+          if (t.id === ID.CueTrack) track = readUint(b, t.pos, t.size)
+          if (t.id === ID.CueClusterPosition) at = readUint(b, t.pos, t.size)
+        }
+        mine = track === video && at >= 0
+        if (at >= 0 && (mine || cpos < 0)) cpos = at
+      }
     }
-    if (cpos >= 0) out.push([(time * info.timecodeScale) / 1e9, info.segStart + cpos])
+    if (cpos >= 0) (mine ? out : other).push([(time * info.timecodeScale) / 1e9, info.segStart + cpos])
   }
-  return out.sort((a, b) => a[0] - b[0])
+  return (out.length ? out : other).sort((a, b) => a[0] - b[0])
 }
 
 // ---------- clusters ----------

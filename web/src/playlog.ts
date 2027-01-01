@@ -21,6 +21,24 @@ export function cuts(): Cut[] {
   }
 }
 
+// Tras un cierre del sistema, los .mkv se ven a través del hosting (si está
+// disponible): así el vídeo no pasa por la memoria de la página.
+const KILLED = 'carlatv:killed'
+export function markKilled() {
+  try {
+    localStorage.setItem(KILLED, '1')
+  } catch {
+    /* nada */
+  }
+}
+export function wasKilled(): boolean {
+  try {
+    return !!localStorage.getItem(KILLED) || cuts().some((c) => c.why.startsWith('El sistema cerró'))
+  } catch {
+    return false
+  }
+}
+
 export function logCut(title: string, pos: number, why: string, at = Date.now()) {
   try {
     localStorage.setItem(KEY, JSON.stringify([{ at, title, pos: Math.round(pos), why }, ...cuts()].slice(0, MAX)))
@@ -31,6 +49,7 @@ export function logCut(title: string, pos: number, why: string, at = Date.now())
 
 export function clearCuts() {
   try {
+    if (wasKilled()) markKilled() // borrar la lista no cambia cómo se reproduce
     localStorage.removeItem(KEY)
   } catch {
     /* nada */

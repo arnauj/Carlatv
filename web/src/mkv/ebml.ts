@@ -42,6 +42,7 @@ export const ID = {
   CuePoint: 0xbb,
   CueTime: 0xb3,
   CueTrackPositions: 0xb7,
+  CueTrack: 0xf7,
   CueClusterPosition: 0xf1,
   Tags: 0x1254c367,
   Chapters: 0x1043a770,
